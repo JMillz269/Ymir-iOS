@@ -7,7 +7,6 @@
 #include <ymir/util/perf_counters.hpp>
 
 #include <bit>
-#include <cassert>
 
 namespace ymir {
 
@@ -16,6 +15,10 @@ namespace static_config {
     // Reduces timeslices to the minimum possible -- one MSH2 instruction at a time.
     // Maximizes component synchronization at a massive cost to performance.
     static constexpr bool max_timing_granularity = false;
+
+    // Number of cycles to stall the MSH2 for when signaling the SSH2 via MINIT writes.
+    static constexpr uint64 msh2_stall_cycles_uncached = 2000;
+    static constexpr uint64 msh2_stall_cycles_cached = 3000;
 
 } // namespace static_config
 
@@ -194,6 +197,8 @@ void Saturn::Reset(bool hard) {
     m_ssh2SpilloverCycles = 0;
     m_sh1SpilloverCycles = 0;
     m_sh1FracCycles = 0;
+    m_msh2StallPending = false;
+    m_msh2StallCycles = 0;
 
     SCU.Reset(hard);
     VDP.Reset(hard);
@@ -377,6 +382,8 @@ void Saturn::SaveState(savestate::SaveState &state) const {
     state.system.slaveSH2Enabled = slaveSH2Enabled;
     state.msh2SpilloverCycles = m_msh2SpilloverCycles;
     state.ssh2SpilloverCycles = m_ssh2SpilloverCycles;
+    state.msh2StallPending = m_msh2StallPending;
+    state.msh2StallCycles = m_msh2StallCycles;
     masterSH2.SaveState(state.msh2);
     slaveSH2.SaveState(state.ssh2);
     SCU.SaveState(state.scu);
@@ -458,6 +465,13 @@ bool Saturn::LoadState(const savestate::SaveState &state, bool skipROMChecks) {
     slaveSH2Enabled = state.system.slaveSH2Enabled;
     m_msh2SpilloverCycles = state.msh2SpilloverCycles;
     m_ssh2SpilloverCycles = state.ssh2SpilloverCycles;
+    if (m_busHoggingHack) {
+        m_msh2StallPending = state.msh2StallPending;
+        m_msh2StallCycles = state.msh2StallCycles;
+    } else {
+        m_msh2StallPending = false;
+        m_msh2StallCycles = 0;
+    }
     masterSH2.LoadState(state.msh2);
     slaveSH2.LoadState(state.ssh2);
     SCU.LoadState(state.scu);
@@ -546,10 +560,30 @@ bool Saturn::Run() {
             uint64 slaveCycles = m_ssh2SpilloverCycles;
             do {
                 const uint64 prevExecCycles = execCycles;
-                const uint64 step =
-                    idleSync && masterSH2.IsIdle() && slaveSH2.IsIdle() ? kSH2IdleSyncStep : kSH2SyncMaxStep;
+                // The SH-2 bus hogging hack (StallMSH2OnSSH2Start) needs the master SH-2 to notice that it signaled the
+                // slave SH-2 within a normal time slice, so idle slices stay short while a stall is pending or running
+                const bool msh2Stalling = m_msh2StallCycles > 0 || m_msh2StallPending;
+                const uint64 step = idleSync && !msh2Stalling && masterSH2.IsIdle() && slaveSH2.IsIdle()
+                                        ? kSH2IdleSyncStep
+                                        : kSH2SyncMaxStep;
                 const uint64 targetCycles = std::min(execCycles + step, cycles);
-                execCycles = masterSH2.Advance<debug, enableSH2Cache>(targetCycles, execCycles);
+                if (m_msh2StallCycles > 0) [[unlikely]] {
+                    // Stall master SH-2
+                    const uint64 stall = std::min(m_msh2StallCycles, targetCycles - execCycles);
+                    execCycles += stall;
+                    m_msh2StallCycles -= stall;
+                } else if (m_msh2StallPending) [[unlikely]] {
+                    // Prepare to stall master SH-2 if the slave SH-2 was signaled
+                    const uint64 inputCaptureCount = slaveSH2.GetInputCaptureCount();
+                    execCycles = masterSH2.Advance<debug, enableSH2Cache>(targetCycles, execCycles);
+                    if (slaveSH2.GetInputCaptureCount() != inputCaptureCount) {
+                        m_msh2StallPending = false;
+                        m_msh2StallCycles = enableSH2Cache ? static_config::msh2_stall_cycles_cached
+                                                           : static_config::msh2_stall_cycles_uncached;
+                    }
+                } else {
+                    execCycles = masterSH2.Advance<debug, enableSH2Cache>(targetCycles, execCycles);
+                }
                 slaveCycles = slaveSH2.Advance<debug, enableSH2Cache>(execCycles, slaveCycles);
                 SCU.Advance<debug>(execCycles - prevExecCycles);
                 if (step == kSH2IdleSyncStep) {
@@ -891,6 +925,7 @@ void Saturn::OnMediaChanged() {
     auto hasFlag = [&](db::GameInfo::Flags flag) { return info && BitmaskEnum(info->flags).AnyOf(flag); };
     ConfigureAccessCycles(hasFlag(db::GameInfo::Flags::FastBusTimings));
     ForceSH2CacheEmulation(hasFlag(db::GameInfo::Flags::ForceSH2Cache));
+    m_msh2StallPending = m_busHoggingHack = hasFlag(db::GameInfo::Flags::StallMSH2OnSSH2Start);
     SCSP.SetCPUClockShift(hasFlag(db::GameInfo::Flags::FastMC68EC000) ? 1 : 0);
     VDP.SetStallVDP1OnVRAMWrites(hasFlag(db::GameInfo::Flags::StallVDP1OnVRAMWrites));
     VDP.SetSlowVDP1(hasFlag(db::GameInfo::Flags::SlowVDP1));
@@ -918,6 +953,7 @@ void Saturn::SMPCOperations::EnableAndResetSlaveSH2() {
     if (!m_saturn.slaveSH2Enabled) {
         m_saturn.slaveSH2Enabled = true;
         m_saturn.slaveSH2.Reset(true);
+        m_saturn.m_msh2StallPending = m_saturn.m_busHoggingHack;
     }
 }
 
