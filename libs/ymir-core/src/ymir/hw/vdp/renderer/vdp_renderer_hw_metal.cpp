@@ -990,10 +990,10 @@ struct MetalVDPRenderer::Impl {
             resChangedToInterlaced = false;
         }
 
-        VDP2UpdateState(0);
         for (int i = 0; i < 4; ++i) {
             cpuLayerRenderParams->nbg[i].scrollYIncBase = 0;
         }
+        VDP2UpdateState(0);
 
     }
 
