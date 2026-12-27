@@ -1,0 +1,194 @@
+version: 2.1
+
+# Builds an unsigned Ymir.ipa for arm64 iPhones and iPads, like .github/workflows/ios.yaml. Keep the two in step.
+#
+# Runs on every push to claude/** and ios/** branches. To build any other branch, use Trigger Pipeline in the CircleCI
+# web app and pick the branch. Other pushes don't build, as macOS machines use up the monthly credits quickly.
+#
+# The IPA is in the Artifacts tab of the job. It is unsigned on purpose: install it with a sideloading tool (AltStore,
+# SideStore, Sideloadly, TrollStore, ...), which signs it with your own certificate and entitlements.
+
+parameters:
+  build_type:
+    description: CMake build type
+    type: enum
+    enum: [Release, RelWithDebInfo]
+    default: Release
+
+jobs:
+  build-ios:
+    parameters:
+      # The Liquid Glass tab bar and buttons need the iOS 26 SDK (Xcode 26 or later). CircleCI removes old images; if the
+      # job is rejected because of an invalid resource class, pick a newer version from
+      # https://circleci.com/docs/guides/execute/using-macos/
+      xcode:
+        type: string
+        default: "26.6.0"
+      vulkan_sdk:
+        type: string
+        default: "1.4.357.0"
+
+    macos:
+      xcode: << parameters.xcode >>
+    resource_class: m4pro.medium
+
+    environment:
+      IOS_DEPLOYMENT_TARGET: "16.0"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+    steps:
+      - checkout
+
+      - run:
+          name: Check out submodules
+          command: |
+            # CircleCI makes git use SSH for GitHub, which the public dependencies don't need
+            git config --global --unset-all url."ssh://git@github.com".insteadOf || true
+            git submodule sync --recursive
+            git submodule update --init --recursive --depth 1 --jobs 8
+
+      - run:
+          name: Install build tools
+          command: |
+            command -v cmake || brew install cmake
+            command -v ninja || brew install ninja
+            command -v pkg-config || brew install pkgconf
+            cmake --version
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+
+      # Since Xcode 26 the Metal compiler is a separate download, which the image may not have
+      - run:
+          name: Install the Metal toolchain
+          command: |
+            if ! xcrun -sdk iphoneos metal --version; then
+              xcodebuild -downloadComponent MetalToolchain
+              xcrun -sdk iphoneos metal --version
+            fi
+
+      # Provides DXC with SPIR-V support and spirv-cross, used to compile the HLSL shaders into Metal libraries
+      - restore_cache:
+          name: Restore Vulkan SDK
+          keys:
+            - vulkan-sdk-macos-v1-<< parameters.vulkan_sdk >>
+      - run:
+          name: Set up Vulkan SDK
+          command: |
+            version="<< parameters.vulkan_sdk >>"
+            root="$HOME/vulkan-sdk/$version"
+            if [ ! -x "$root/macOS/bin/dxc" ]; then
+              file="vulkansdk-macos-$version.zip"
+              curl --fail --location --silent --show-error --retry 5 --output "/tmp/$file" \
+                "https://sdk.lunarg.com/sdk/download/$version/mac/$file"
+              expected="$(curl --fail --location --silent --show-error --retry 5 \
+                "https://sdk.lunarg.com/sdk/sha/$version/mac/$file.json" |
+                python3 -c 'import json, sys; print(json.load(sys.stdin)["sha"])')"
+              echo "$expected  /tmp/$file" | shasum -a 256 --check
+              unzip -q "/tmp/$file" -d /tmp/vulkan-sdk-installer
+              sudo "/tmp/vulkan-sdk-installer/vulkansdk-macOS-$version.app/Contents/MacOS/vulkansdk-macOS-$version" \
+                --root "$root" --accept-licenses --default-answer --confirm-command install
+              sudo chown -R "$(id -un)" "$HOME/vulkan-sdk"
+              # Only the tools are needed; leave the static libraries out of the cache
+              find "$root/macOS/lib" -name '*.a' -delete
+            fi
+            {
+              echo "export VULKAN_SDK=\"$root/macOS\""
+              echo "export PATH=\"$root/macOS/bin:\$PATH\""
+              echo "export DYLD_LIBRARY_PATH=\"$root/macOS/lib\""
+            } >> "$BASH_ENV"
+            "$root/macOS/bin/dxc" --version
+            "$root/macOS/bin/spirv-cross" --revision
+      - save_cache:
+          name: Save Vulkan SDK
+          key: vulkan-sdk-macos-v1-<< parameters.vulkan_sdk >>
+          paths:
+            - ~/vulkan-sdk/<< parameters.vulkan_sdk >>/macOS
+
+      - run:
+          name: Bootstrap vcpkg
+          command: ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+
+      - restore_cache:
+          name: Restore vcpkg packages
+          keys:
+            - ios-arm64-vcpkg-v1-xcode<< parameters.xcode >>-{{ checksum "vcpkg.json" }}-{{ checksum "vcpkg-configuration.json" }}-{{ checksum "vcpkg-triplets/arm64-ios16.cmake" }}
+            - ios-arm64-vcpkg-v1-xcode<< parameters.xcode >>-
+
+      # The Xcode generator is used because it compiles the asset catalog (app icon) and builds a proper iOS app bundle
+      - run:
+          name: Configure CMake
+          # (building the dependencies the first time can go without any output for a while)
+          no_output_timeout: 20m
+          command: |
+            mkdir -p vcpkg_cache
+            export VCPKG_BINARY_SOURCES="clear;files,$PWD/vcpkg_cache,readwrite"
+            cmake -S . -B build-ios \
+              -G Xcode \
+              -DCMAKE_SYSTEM_NAME=iOS \
+              -DCMAKE_OSX_SYSROOT=iphoneos \
+              -DCMAKE_OSX_ARCHITECTURES=arm64 \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET="$IOS_DEPLOYMENT_TARGET" \
+              -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+              -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
+              -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY= \
+              -DCMAKE_TOOLCHAIN_FILE="$PWD/vcpkg/scripts/buildsystems/vcpkg.cmake" \
+              -DVCPKG_TARGET_TRIPLET=arm64-ios16 \
+              -DBUILD_SHARED_LIBS=OFF \
+              -DYmir_ENABLE_IPO=ON \
+              -DYmir_ENABLE_DEVLOG=OFF \
+              -DYmir_ENABLE_IMGUI_DEMO=OFF \
+              -DYmir_ENABLE_UPDATE_CHECKS=OFF \
+              -DYmir_ENABLE_SANDBOX=OFF \
+              -DYmir_ENABLE_YMDASM=OFF \
+              -DYmir_ENABLE_TESTS=OFF \
+              -DYmir_EXTRA_INLINING=ON \
+              -DYmir_DEV_BUILD=OFF \
+              -DYmir_LIBRARY_ONLY=OFF
+
+      # (saved before building the app, so that a compile error doesn't cost building the dependencies again)
+      - save_cache:
+          name: Save vcpkg packages
+          key: ios-arm64-vcpkg-v1-xcode<< parameters.xcode >>-{{ checksum "vcpkg.json" }}-{{ checksum "vcpkg-configuration.json" }}-{{ checksum "vcpkg-triplets/arm64-ios16.cmake" }}
+          paths:
+            - vcpkg_cache
+
+      - run:
+          name: Build
+          no_output_timeout: 20m
+          command: |
+            cmake --build build-ios \
+              --config << pipeline.parameters.build_type >> \
+              --target ymir-sdl3 \
+              --parallel
+
+      - run:
+          name: Package IPA
+          command: |
+            app="$(find "$PWD/build-ios" -type d -name 'ymir-sdl3.app' -path '*iphoneos*' | head -n 1)"
+            if [ -z "$app" ]; then
+              echo "Could not find the built ymir-sdl3.app" >&2
+              exit 1
+            fi
+            echo "Packaging $app"
+            plutil -p "$app/Info.plist"
+            rm -rf Payload
+            mkdir -p Payload artifacts
+            cp -R "$app" Payload/Ymir.app
+            zip -qry "artifacts/ymir-ios-arm64-${CIRCLE_SHA1:0:8}.ipa" Payload
+
+      - store_artifacts:
+          name: Upload IPA
+          path: artifacts
+
+workflows:
+  ios:
+    when:
+      or:
+        - not:
+            equal: [push, << pipeline.event.name >>]
+        - matches:
+            pattern: "^(claude|ios)/.+$"
+            value: << pipeline.git.branch >>
+    jobs:
+      - build-ios

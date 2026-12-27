@@ -226,7 +226,7 @@ cmake -S . -B build-ios -G Xcode \
 cmake --build build-ios --config Release --target ymir-sdl3 --parallel
 ```
 
-The commands above produce an unsigned app. To create an IPA, copy the built `ymir-sdl3.app` into a `Payload` folder and zip it as `Ymir.ipa`; the [iOS workflow](.github/workflows/ios.yaml) does exactly this and uploads the result as an artifact. Install it with a sideloading tool that signs it with your own certificate.
+The commands above produce an unsigned app. To create an IPA, copy the built `ymir-sdl3.app` into a `Payload` folder and zip it as `Ymir.ipa`; the [iOS workflow](.github/workflows/ios.yaml) and the [CircleCI build](.circleci/config.yml) do exactly this and upload the result as an artifact. Install it with a sideloading tool that signs it with your own certificate.
 To sign it from Xcode instead, drop the `CODE_SIGN*` attributes and set your team and bundle identifier (`-DYmir_IOS_BUNDLE_ID=...`) in the generated project.
 
 See [docs/ios.md](docs/ios.md) for how to use the app once it's installed.
