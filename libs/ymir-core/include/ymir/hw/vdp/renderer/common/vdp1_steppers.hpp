@@ -385,12 +385,10 @@ struct LineStepper {
             sint32 tempAccum = m_accum;
             for (uint32 i = 0; i < endClip; ++i) {
                 tempAccum -= m_num;
-                if (m_den != 0) {
-                    while (tempAccum <= m_accumTarget) {
-                        tempAccum += m_den;
-                        m_xEnd += m_xMinInc;
-                        m_yEnd += m_yMinInc;
-                    }
+                if (tempAccum <= m_accumTarget) {
+                    tempAccum += m_den;
+                    m_xEnd += m_xMinInc;
+                    m_yEnd += m_yMinInc;
                 }
             }
         }
