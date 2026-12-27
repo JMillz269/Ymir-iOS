@@ -2947,6 +2947,11 @@ Settings::InputMap &Settings::GetInputMapForContext(void *context) {
 }
 
 std::filesystem::path Settings::Proximate(ProfilePath base, std::filesystem::path path) const {
+    // The path of a file that isn't set has to stay empty: libc++ (Apple platforms) takes an empty path for the working
+    // directory here
+    if (path.empty()) {
+        return "";
+    }
     return std::filesystem::proximate(path, m_context.profile.GetPath(base));
 }
 
@@ -2954,10 +2959,26 @@ std::filesystem::path Settings::Absolute(ProfilePath base, std::filesystem::path
     if (path.empty()) {
         return "";
     }
-    if (path.is_absolute()) {
-        return path;
+    if (!path.is_absolute()) {
+        path = m_context.profile.GetPath(base) / path;
     }
-    return m_context.profile.GetPath(base) / path;
+
+    // Settings files saved on Apple platforms may have the path of the working directory in place of the path of a file
+    // that isn't set (see Proximate)
+    std::error_code error{};
+    if (std::filesystem::is_directory(path, error)) {
+        return "";
+    }
+#if YMIR_PLATFORM_IOS
+    // The working directory is the app bundle, which moves every time the app is updated, so the path may also be of
+    // something that no longer exists. The app only uses files in its own folder.
+    const auto root = m_context.profile.GetPath(ProfilePath::Root).lexically_normal();
+    const auto relative = path.lexically_normal().lexically_relative(root);
+    if (relative.empty() || *relative.begin() == "..") {
+        return "";
+    }
+#endif
+    return path;
 }
 
 const char *BupCapacityLongName(Settings::Cartridge::BackupRAM::Capacity capacity) {

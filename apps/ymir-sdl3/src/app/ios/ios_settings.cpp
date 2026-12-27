@@ -1,10 +1,16 @@
 #include "ios_settings.hpp"
 
 #include <ymir/hw/sh2/sh2_recompiler.hpp>
+#include <ymir/sys/backup_ram.hpp>
+#include <ymir/util/size_ops.hpp>
 
 #include <app/events/emu_event_factory.hpp>
 #include <app/events/gui_event_factory.hpp>
+#include <app/profile.hpp>
 #include <app/services/graphics_service.hpp>
+
+#include <fmt/format.h>
+#include <fmt/std.h>
 
 #include <algorithm>
 #include <cmath>
@@ -244,9 +250,18 @@ void InstallSettingsAccessors(HostInterface &host, SharedContext &context, Setti
             });
 
     // -- Cartridge --
+    // The image used for backup cartridges unless the player chooses one. There is one for each capacity, as an image is
+    // formatted when its size changes.
+    auto defaultBackupImage = [cfg, ctx] {
+        return ctx->profile.GetPath(ProfilePath::PersistentState) /
+               fmt::format("bup-ext-{}M.bin", CapacityToSize(cfg->cartridge.backupRAM.capacity) * 8 / 1024 / 1024);
+    };
     addInt("cartridge.type", [cfg] { return static_cast<int>(cfg->cartridge.type); },
-           [cfg, ctx](int v) {
+           [cfg, ctx, defaultBackupImage](int v) {
                cfg->cartridge.type = static_cast<Settings::Cartridge::Type>(std::clamp(v, 0, 3));
+               if (cfg->cartridge.type == Settings::Cartridge::BackupRAM && cfg->cartridge.backupRAM.imagePath.empty()) {
+                   cfg->cartridge.backupRAM.imagePath = defaultBackupImage();
+               }
                ctx->EnqueueEvent(events::emu::InsertCartridgeFromSettings());
            });
     addInt("cartridge.dramCapacity", [cfg] { return static_cast<int>(cfg->cartridge.dram.capacity); },
@@ -255,9 +270,14 @@ void InstallSettingsAccessors(HostInterface &host, SharedContext &context, Setti
                ctx->EnqueueEvent(events::emu::InsertCartridgeFromSettings());
            });
     addInt("cartridge.backupCapacity", [cfg] { return static_cast<int>(cfg->cartridge.backupRAM.capacity); },
-           [cfg, ctx](int v) {
-               cfg->cartridge.backupRAM.capacity =
-                   static_cast<Settings::Cartridge::BackupRAM::Capacity>(std::clamp(v, 0, 3));
+           [cfg, ctx, defaultBackupImage](int v) {
+               const auto capacity = static_cast<Settings::Cartridge::BackupRAM::Capacity>(std::clamp(v, 0, 3));
+               if (capacity == cfg->cartridge.backupRAM.capacity) {
+                   return;
+               }
+               // (switches to another image; resizing the current one would erase its saves)
+               cfg->cartridge.backupRAM.capacity = capacity;
+               cfg->cartridge.backupRAM.imagePath = defaultBackupImage();
                ctx->EnqueueEvent(events::emu::InsertCartridgeFromSettings());
            });
     addBool("cartridge.autoLoad", [cfg] { return cfg->cartridge.autoLoadGameCarts; },
@@ -363,7 +383,18 @@ void InstallSettingsAccessors(HostInterface &host, SharedContext &context, Setti
             cfg->cartridge.type = Settings::Cartridge::ROM;
             ctx->EnqueueEvent(events::emu::InsertCartridgeFromSettings());
         } else if (key == "cartridge.backupPath") {
-            cfg->cartridge.backupRAM.imagePath = u8path;
+            // The capacity has to be that of the image, which is formatted if its size doesn't match
+            const std::filesystem::path imagePath = u8path;
+            std::error_code error{};
+            bup::BackupMemory image{};
+            if (image.LoadFrom(imagePath, true, error) != bup::BackupMemoryImageLoadResult::Success ||
+                image.Size() < 512_KiB) {
+                ctx->EnqueueEvent(events::gui::ShowError(
+                    fmt::format("{} is not the image of a backup memory cartridge", imagePath.filename())));
+                return;
+            }
+            cfg->cartridge.backupRAM.capacity = SizeToCapacity(image.Size());
+            cfg->cartridge.backupRAM.imagePath = imagePath;
             cfg->cartridge.type = Settings::Cartridge::BackupRAM;
             ctx->EnqueueEvent(events::emu::InsertCartridgeFromSettings());
         } else if (key == "cdblock.romPath") {

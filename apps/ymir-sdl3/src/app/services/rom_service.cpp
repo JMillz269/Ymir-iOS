@@ -312,7 +312,10 @@ void ROMService::LoadRecommendedCartridge() {
     std::unique_lock lock{m_context.locks.cart};
     using Cart = ymir::db::Cartridge;
     switch (info->GetCartridge()) {
-    case Cart::None: break;
+    case Cart::None:
+        // The game is in the database for other reasons. Don't leave it with the cartridge of the previous game.
+        m_context.EnqueueEvent(events::emu::InsertCartridgeFromSettings());
+        break;
     case Cart::DRAM8Mbit: m_context.EnqueueEvent(events::emu::Insert8MbitDRAMCartridge()); break;
     case Cart::DRAM32Mbit: m_context.EnqueueEvent(events::emu::Insert32MbitDRAMCartridge()); break;
     case Cart::DRAM48Mbit: m_context.EnqueueEvent(events::emu::Insert48MbitDRAMCartridge()); break;

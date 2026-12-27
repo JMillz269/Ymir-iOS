@@ -1645,7 +1645,11 @@ void App::RunEmulator() {
         m_context.EnqueueEvent(events::emu::SetPaused(false));
         m_context.emuSpeed.limitSpeed = true;
         m_context.audioSystem.SetSync(m_context.emuSpeed.ShouldSyncToAudio());
-        m_saveStateService.LoadSaveStateSlot(static_cast<std::size_t>(slot));
+        // Loading the disc queues the insertion of the game's cartridge, which has to happen before the state is loaded:
+        // the state restores the contents of RAM cartridges. So queue the state only once the disc has been loaded.
+        m_context.EnqueueEvent(events::emu::RunFunction([this, slot](SharedContext &) {
+            m_saveStateService.LoadSaveStateSlot(static_cast<std::size_t>(slot));
+        }));
     };
     iosHost.autoSave = [this, saveThumbnail, &screen](std::function<void()> done) {
         if (!m_settings.general.autoSaveState || m_context.state.loadedDiscImagePath.empty()) {

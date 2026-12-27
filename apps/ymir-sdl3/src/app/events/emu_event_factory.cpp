@@ -543,6 +543,9 @@ EmuEvent InsertCartridgeFromSettings() {
                 devlog::info<grp::base>("Failed to insert {} backup RAM cartridge from {}: {}",
                                         BupCapacityShortName(cartSettings.backupRAM.capacity),
                                         cartSettings.backupRAM.imagePath, error.message());
+                ctx.EnqueueEvent(events::gui::ShowError(fmt::format(
+                    "Failed to insert backup memory cartridge with image {}: {}", cartSettings.backupRAM.imagePath,
+                    error.message())));
             } else {
                 devlog::info<grp::base>("{} backup RAM cartridge inserted with image from {}",
                                         BupCapacityShortName(cartSettings.backupRAM.capacity),

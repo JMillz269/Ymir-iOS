@@ -989,7 +989,7 @@ struct CartridgeSettingsView: View {
             } header: {
                 Text("Inserted Cartridge")
             } footer: {
-                WrappedText("Chosen files are copied into the Ymir folder, under roms/cart and backup.")
+                WrappedText("Games can only save to Backup RAM cartridges; DRAM expansions are extra memory. Reset the console after changing the cartridge, as games look for it when they start. Each capacity has its own image. Chosen files are copied into the Ymir folder, under roms/cart and backup.")
             }
         }
         .navigationTitle("Cartridge")
@@ -1371,15 +1371,17 @@ private struct FileSettingRow: View {
     let key: String
     let folder: URL
 
+    @ObservedObject private var store = SettingStore.shared
     @State private var showImporter = false
-    @State private var name = URL(fileURLWithPath: "").lastPathComponent
 
     init(title: String, key: String, folder: URL) {
         self.title = title
         self.key = key
         self.folder = folder
-        _name = State(initialValue: URL(fileURLWithPath: YmirHost.pathValue(key: key)).lastPathComponent)
     }
+
+    // (read every time, as other settings can change the file; not through URL, which takes an empty path for a folder)
+    private var name: String { (YmirHost.pathValue(key: key) as NSString).lastPathComponent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1406,7 +1408,6 @@ private struct FileSettingRow: View {
                 }.value
                 let destination = folder.appendingPathComponent(url.lastPathComponent)
                 YmirHost.setPathValue(destination.path, key: key)
-                name = destination.lastPathComponent
                 SettingStore.shared.objectWillChange.send()
             }
         }
