@@ -571,25 +571,32 @@ uint SpriteAttrs(SpriteOutput output) {
 
 // TODO: 32 threads might be suboptimal on AMD GPUs
 #ifdef HR_SPRITE
-// Whether the sprite data of the pixel in this plane differs from the native sprite data. Pixels that don't come out
-// the same as the native image, which is composed already, so they are skipped.
-bool HRPixelDiffers(uint2 pos) {
-    if (rotate || inHalfResH || outHalfResH || (deinterlace && interlaceMode >= kInterlaceModeSingleDensity)) {
-        return true;
-    }
+// Whether the sprite data of every sub-pixel is at the native pixel's own position in the framebuffer.
+bool HRSpritesInPlace() {
+    return !(rotate || inHalfResH || outHalfResH || (deinterlace && interlaceMode >= kInterlaceModeSingleDensity));
+}
+
+// The sprite data of the sub-pixel the thread works on (and in the upper half that of the transparent mesh layer), as it
+// is in the framebuffer. With HRSpritesInPlace, everything drawn for the sub-pixels of a native pixel depends on this
+// alone: those with the same data come out the same, and those with the native pixel's data come out like it.
+uint HRSpriteWords(uint2 pos) {
     const uint address = (pos.x + pos.y * fbSize.x) * 2;
-    const uint nativeAddress = address + kSpriteFBBaseOffset;
-    const uint nativeWord = ByteSwap16(g_spriteFBNative.Load(nativeAddress & ~3) >> ((nativeAddress & 2) * 8));
-    if (nativeWord != ReadSprite16(address, 0)) {
-        return true;
-    }
+    uint words = ReadSprite16(address, 0);
     if (transparentMeshes) {
-        const uint nativeMeshAddress = nativeAddress + kVDP1MeshFBOffset;
-        const uint nativeMeshWord =
-            ByteSwap16(g_spriteFBNative.Load(nativeMeshAddress & ~3) >> ((nativeMeshAddress & 2) * 8));
-        return nativeMeshWord != ReadMesh16(address, 0);
+        words |= ReadMesh16(address, 0) << 16u;
     }
-    return false;
+    return words;
+}
+
+// The same for the native pixel.
+uint HRNativeSpriteWords(uint2 pos) {
+    const uint address = (pos.x + pos.y * fbSize.x) * 2 + kSpriteFBBaseOffset;
+    uint words = ByteSwap16(g_spriteFBNative.Load(address & ~3) >> ((address & 2) * 8));
+    if (transparentMeshes) {
+        const uint meshAddress = address + kVDP1MeshFBOffset;
+        words |= ByteSwap16(g_spriteFBNative.Load(meshAddress & ~3) >> ((meshAddress & 2) * 8)) << 16u;
+    }
+    return words;
 }
 #endif
 

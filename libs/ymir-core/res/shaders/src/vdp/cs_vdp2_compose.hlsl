@@ -648,17 +648,20 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
 #ifdef HR_COMPOSE
     // Internal resolution variant: composes the sub-pixels of the native pixel whose sprite data isn't the native
     // pixel's, drawing their sprite layer first, and gives the others the native image's pixel. Sub-pixels with the
-    // same sprite layer pixel come out the same, so the last few results are kept and reused.
+    // same sprite data come out the same, so the last few results are kept and reused.
     const uint hrScale = BitExtract(g_commonParams.enhancements, 2, 3) + 1u;
     // (the sprite layer is drawn for the native pixel being drawn, at the position it's shown at)
     const uint2 spriteOutCoord = uint2(drawCoord.x, sprite::GetY(drawCoord.y));
+    const bool inPlace = sprite::HRSpritesInPlace();
+    const uint nativeWords = inPlace ? sprite::HRNativeSpriteWords(drawCoord) : 0u;
     float4 nativeColor = float4(0.0f, 0.0f, 0.0f, 0.0f);
     bool nativeRead = false;
     const bool countStats = g_hrStats.Load(8) != 0u;
-    uint cacheLayer0 = 0, cacheMesh0 = 0, cacheAttrs0 = 0xFFFFFFFF, cacheColor0 = 0;
-    uint cacheLayer1 = 0, cacheMesh1 = 0, cacheAttrs1 = 0xFFFFFFFF, cacheColor1 = 0;
-    uint cacheLayer2 = 0, cacheMesh2 = 0, cacheAttrs2 = 0xFFFFFFFF, cacheColor2 = 0;
-    uint cacheLayer3 = 0, cacheMesh3 = 0, cacheAttrs3 = 0xFFFFFFFF, cacheColor3 = 0;
+    // (the results start out as those of the native pixel's data, which is never looked for in them)
+    uint cacheWords0 = nativeWords, cacheColor0 = 0;
+    uint cacheWords1 = nativeWords, cacheColor1 = 0;
+    uint cacheWords2 = nativeWords, cacheColor2 = 0;
+    uint cacheWords3 = nativeWords, cacheColor3 = 0;
     uint cacheNext = 0;
     bool setUp = false;
     for (uint sub = 0; sub < hrScale * hrScale; ++sub) {
@@ -666,7 +669,8 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         const uint2 hrPos = outCoord * hrScale + subPos;
         sprite::g_hrSubX = subPos.x;
         sprite::g_hrSubY = subPos.y;
-        const bool differs = sprite::HRPixelDiffers(drawCoord);
+        const uint words = inPlace ? sprite::HRSpriteWords(drawCoord) : 0u;
+        const bool differs = !inPlace || words != nativeWords;
         const uint2 hrDrawPos = drawCoord * hrScale + subPos;
         if (countStats && ((hrDrawPos.x | hrDrawPos.y) & 7u) == 0u) {
             uint dummy;
@@ -681,60 +685,42 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             continue;
         }
 
-        const sprite::SpriteOutput spriteOutput = sprite::DrawSprite(drawCoord, spriteOutCoord, 0);
-        const uint4 layer = spriteOutput.layer;
-        const uint spriteAttrs = sprite::SpriteAttrs(spriteOutput);
-        const uint key = PackPixel(layer);
-        // The transparent mesh layer of the sub-pixel
-        uint meshKey = 0;
-        uint meshAttrs = 0;
-        if (transparentMeshes) {
-            const sprite::SpriteOutput meshOutput = sprite::DrawSprite(drawCoord, spriteOutCoord, 1);
-            meshKey = PackPixel(meshOutput.layer);
-            meshAttrs = sprite::SpriteAttrs(meshOutput);
-        }
-        const uint attrs = spriteAttrs | (meshAttrs << 16u);
         uint color;
-        if (cacheAttrs0 == attrs && cacheLayer0 == key && cacheMesh0 == meshKey) {
+        if (inPlace && cacheWords0 == words) {
             color = cacheColor0;
-        } else if (cacheAttrs1 == attrs && cacheLayer1 == key && cacheMesh1 == meshKey) {
+        } else if (inPlace && cacheWords1 == words) {
             color = cacheColor1;
-        } else if (cacheAttrs2 == attrs && cacheLayer2 == key && cacheMesh2 == meshKey) {
+        } else if (inPlace && cacheWords2 == words) {
             color = cacheColor2;
-        } else if (cacheAttrs3 == attrs && cacheLayer3 == key && cacheMesh3 == meshKey) {
+        } else if (inPlace && cacheWords3 == words) {
             color = cacheColor3;
         } else {
             if (!setUp) {
                 HRComposeSetup(drawCoord);
                 setUp = true;
             }
-            g_hrSpriteLayer = layer;
-            g_hrSpriteAttrs = spriteAttrs;
+            const sprite::SpriteOutput spriteOutput = sprite::DrawSprite(drawCoord, spriteOutCoord, 0);
+            g_hrSpriteLayer = spriteOutput.layer;
+            g_hrSpriteAttrs = sprite::SpriteAttrs(spriteOutput);
+            // The transparent mesh layer of the sub-pixel
             if (transparentMeshes) {
-                g_hrMesh = meshKey;
-                g_hrMeshSpriteAttrs = meshAttrs;
+                const sprite::SpriteOutput meshOutput = sprite::DrawSprite(drawCoord, spriteOutCoord, 1);
+                g_hrMesh = PackPixel(meshOutput.layer);
+                g_hrMeshSpriteAttrs = sprite::SpriteAttrs(meshOutput);
             }
             const uint3 rgb = Compose(drawCoord);
             color = rgb.r | (rgb.g << 8u) | (rgb.b << 16u);
             if (cacheNext == 0) {
-                cacheLayer0 = key;
-                cacheMesh0 = meshKey;
-                cacheAttrs0 = attrs;
+                cacheWords0 = words;
                 cacheColor0 = color;
             } else if (cacheNext == 1) {
-                cacheLayer1 = key;
-                cacheMesh1 = meshKey;
-                cacheAttrs1 = attrs;
+                cacheWords1 = words;
                 cacheColor1 = color;
             } else if (cacheNext == 2) {
-                cacheLayer2 = key;
-                cacheMesh2 = meshKey;
-                cacheAttrs2 = attrs;
+                cacheWords2 = words;
                 cacheColor2 = color;
             } else {
-                cacheLayer3 = key;
-                cacheMesh3 = meshKey;
-                cacheAttrs3 = attrs;
+                cacheWords3 = words;
                 cacheColor3 = color;
             }
             cacheNext = (cacheNext + 1u) & 3u;
