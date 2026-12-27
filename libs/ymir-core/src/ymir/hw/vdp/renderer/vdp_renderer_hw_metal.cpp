@@ -4,7 +4,10 @@
 #include "metal/metal_gpu.hpp"
 #include "metal/metal_vdp1.hpp"
 
+#include <ymir/core/hash.hpp>
+
 #include <ymir/util/bit_ops.hpp>
+#include <ymir/util/dirty_bitmap.hpp>
 #include <ymir/util/perf_counters.hpp>
 
 #include <algorithm>
@@ -49,11 +52,13 @@ struct MetalVDPRenderer::Impl {
         , vdpState(state)
         , accessPatternsConfig(accessPatternsConfig)
         , debugRenderOptions(debugRenderOptions) {
-        vramDirty.assign(kVRAMDirtyChunks, 1);
         committedLayerParams = std::make_unique<VDP2LayerRenderParams>();
         cpuLayerRenderParams = std::make_unique<VDP2LayerRenderParams>();
         std::memset(committedLayerParams.get(), 0, sizeof(VDP2LayerRenderParams));
         std::memset(cpuLayerRenderParams.get(), 0, sizeof(VDP2LayerRenderParams));
+        committedLayerParamsHash = CalcHash128(committedLayerParams.get(), sizeof(VDP2LayerRenderParams));
+        VDP2HashCRAM();
+        ForgetLines();
     }
 
     MetalVDPRenderer &owner;
@@ -206,8 +211,13 @@ struct MetalVDPRenderer::Impl {
     static constexpr size_t kVRAMDirtyChunks = kVDP2VRAMSize >> kVRAMDirtyChunkShift;
 
     /// @brief VRAM chunks written to since they were last sent to the GPU.
-    std::vector<uint8> vramDirty;
-    bool vramAnyDirty = true;
+    util::DirtyBitmap<kVRAMDirtyChunks> vramDirty{};
+    /// @brief The VRAM contents the GPU has or is about to get, for telling writes that change something from the ones
+    /// that don't (games often write the same tables again every frame). Not valid until all of it has been sent.
+    std::vector<uint8> vramOnGpu = std::vector<uint8>(kVDP2VRAMSize);
+    bool vramOnGpuValid = false;
+    /// @brief Changes whenever the VRAM contents on the GPU change.
+    uint64 vramContentGeneration = 0;
 
     /// @brief CRAM converted to colors, kept up to date as CRAM is written.
     CRAMColorCache cpuCRAMColorCache{};
@@ -215,6 +225,8 @@ struct MetalVDPRenderer::Impl {
     CRAMColorCache committedCRAMColors{};
     /// @brief The raw upper half of CRAM (rotation coefficients) the GPU passes use.
     std::array<uint8, kVDP2CRAMRotCoeffBufferSize> committedCRAMRotCoeffs{};
+    /// @brief Hashes of the two.
+    std::array<XXH128Hash, 2> committedCRAMHashes{};
 
     uint32 cramGeneration = 0;
     uint32 layerRenderParamsGeneration = 0;
@@ -235,6 +247,7 @@ struct MetalVDPRenderer::Impl {
     std::unique_ptr<VDP2LayerRenderParams> cpuLayerRenderParams;
     /// @brief The layer parameters the GPU passes use (a copy made when the parameters are applied).
     std::unique_ptr<VDP2LayerRenderParams> committedLayerParams;
+    XXH128Hash committedLayerParamsHash{};
     VDP2ComposeParams cpuComposeParams{};
 
     /// @brief Whether to reset the base offset of NBG2-3 scroll Y increments.
@@ -243,6 +256,98 @@ struct MetalVDPRenderer::Impl {
 
     uint32 nextLayerRenderLine = 0;
     uint32 nextComposeLine = 0;
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // Using lines drawn in the frames before again
+    //
+    // What the passes make (the layers and the composed images) stays on the GPU from one frame to the next, and every
+    // line of it is worked out from the state the pass was given and the line's own number alone. A line that would be
+    // drawn with exactly what it was drawn with last time is therefore on the GPU already and is left out of the pass.
+    // Many games draw a new picture only every second or third frame, so this leaves out up to all of the VDP2 work of
+    // the frames in between, and all of it while a picture stands still.
+    //
+    // Every line has a key: a hash of the state its contents were made from. What is stored for each line of the screen
+    // (the rotation parameter bases, the line color and back screen colors) is not part of the keys; changes to it are
+    // noted where it is written.
+
+    /// @brief What each line of the layers was drawn from. All zeros if that isn't known.
+    std::array<XXH128Hash, kMaxNormalResV> layerLineKeys{};
+    /// @brief What each line of the image was composed from, other than the layers. All zeros if that isn't known.
+    std::array<XXH128Hash, kMaxNormalResV> composeLineKeys{};
+    /// @brief Whether the layers or the line color or back screen color of each line changed since it was composed.
+    std::array<bool, kMaxNormalResV> composeLineStale{};
+    /// @brief The first line whose rotation parameter bases changed in this frame. The lines from there on are drawn
+    /// (a line may read the bases of the lines above it, with mosaic).
+    uint32 rotParamBasesChangedFrom = 0;
+    /// @brief Whether lines are used again at all (turned off by a folder named metal-vdp-no-reuse in the Documents
+    /// folder, for finding out whether something wrong in the picture comes from it).
+    bool reuseLines = !metal::DiagnosticSwitch("metal-vdp-no-reuse");
+    /// @brief Whether there are any keys.
+    bool lineKeysKnown = false;
+    /// @brief Whether anything was composed in this frame.
+    bool imageChanged = true;
+    /// @brief The size of the last image handed over.
+    uint32 lastImageHRes = 0, lastImageVRes = 0, lastImageScale = 0;
+    /// @brief Changes whenever the software renderer's framebuffer is sent to the GPU.
+    uint64 softwareFramebufferGeneration = 0;
+
+    /// @brief Has every line drawn and composed again.
+    void ForgetLines() {
+        layerLineKeys.fill({});
+        composeLineKeys.fill({});
+        composeLineStale.fill(true);
+        lineKeysKnown = false;
+        imageChanged = true;
+    }
+
+    /// @brief Whether lines drawn before can be used again: in the progressive modes, where the lines of the image are
+    /// the lines the passes are given (the fields of interlaced modes alternate anyway).
+    bool CanReuseLines(uint32 lastLine) const {
+        return reuseLines && cpuCommonRenderParams.displayParams.interlaceMode == 0 && !vdpState.regs2.TVMD.IsInterlaced() &&
+               !exclusiveMonitor && lastLine < kMaxNormalResV;
+    }
+
+    /// @brief The key of the lines of the layers drawn with the current state.
+    XXH128Hash LayerLineKey() const {
+        struct Contents {
+            VDP2CommonRenderParams common;
+            XXH128Hash layerParams;
+            std::array<XXH128Hash, 2> cram;
+            uint64 vram;
+            uint64 framebuffer;
+            uint64 hres;
+        } contents;
+        std::memset(&contents, 0, sizeof(contents));
+        contents.common = cpuCommonRenderParams;
+        contents.common.startY = 0;
+        contents.layerParams = committedLayerParamsHash;
+        contents.cram = committedCRAMHashes;
+        contents.vram = vramContentGeneration;
+        contents.framebuffer =
+            vdp1 ? vdp1->FramebufferGeneration(static_cast<uint8>(cpuCommonRenderParams.spriteParams.displayFB))
+                 : softwareFramebufferGeneration;
+        contents.hres = HRes;
+        return CalcHash128(&contents, sizeof(contents));
+    }
+
+    /// @brief The key of the lines composed with the current state.
+    XXH128Hash ComposeLineKey() const {
+        // (at a higher resolution the composition also uses what the layers are drawn from, but it always follows the
+        // layers in step then, so that changes to that have made the lines stale)
+        struct Contents {
+            VDP2CommonRenderParams common;
+            VDP2ComposeParams compose;
+            uint64 hres;
+            uint64 scale;
+        } contents;
+        std::memset(&contents, 0, sizeof(contents));
+        contents.common = cpuCommonRenderParams;
+        contents.common.startY = 0;
+        contents.compose = cpuComposeParams;
+        contents.hres = HRes;
+        contents.scale = hrFrame ? hrFrameScale : 1;
+        return CalcHash128(&contents, sizeof(contents));
+    }
 
     bool resChangedToInterlaced = false;
     uint32 HRes = kDefaultResH;
@@ -257,8 +362,8 @@ struct MetalVDPRenderer::Impl {
             vdp1->ResyncFromCPU();
         }
 
-        vramDirty.assign(kVRAMDirtyChunks, 1);
-        vramAnyDirty = true;
+        vramOnGpuValid = false;
+        ForgetLines();
         ++cramGeneration;
         ++layerRenderParamsGeneration;
         ++composeParamsGeneration;
@@ -283,6 +388,10 @@ struct MetalVDPRenderer::Impl {
     uint32 statHrChunks = 0;
     uint32 statHrPlaneLines = 0;
     uint32 statHrLines = 0;
+    uint32 statLines = 0;
+    uint32 statLayerLinesReused = 0;
+    uint32 statComposeLinesReused = 0;
+    uint32 statRepeatedImages = 0;
     /// @brief Whether the frame being drawn is composed at a higher resolution, and the scale of it.
     bool hrFrame = false;
     uint32 hrFrameScale = 1;
@@ -389,8 +498,7 @@ struct MetalVDPRenderer::Impl {
     }
 
     void VDP2WriteVRAM(uint32 address) {
-        vramDirty[(address >> kVRAMDirtyChunkShift) & (kVRAMDirtyChunks - 1)] = 1;
-        vramAnyDirty = true;
+        vramDirty.Set((address >> kVRAMDirtyChunkShift) & (kVRAMDirtyChunks - 1));
     }
 
     void VDP2WriteCRAM(uint32 address) {
@@ -486,32 +594,81 @@ struct MetalVDPRenderer::Impl {
         }
     }
 
-    /// @brief Sends the VRAM chunks written to since the last call to the GPU.
-    void VDP2FlushVRAM() {
-        if (!vramAnyDirty) {
+    /// @brief Drops the notes of VRAM writes that left the contents as they were.
+    void VDP2DropSameVRAMWrites() {
+        if (!vramDirty || !vramOnGpuValid) {
             return;
         }
-        vramAnyDirty = false;
-
         constexpr size_t kChunkSize = size_t{1} << kVRAMDirtyChunkShift;
-        for (size_t chunk = 0; chunk < kVRAMDirtyChunks;) {
-            if (vramDirty[chunk] == 0) {
-                ++chunk;
-                continue;
+        util::DirtyBitmap<kVRAMDirtyChunks> changed{};
+        size_t count = 0;
+        for (size_t pos = vramDirty.FindNext(count); pos < vramDirty.Size();
+             pos = vramDirty.FindNext(count, pos + count)) {
+            for (size_t chunk = pos; chunk < pos + count; ++chunk) {
+                if (std::memcmp(&vramOnGpu[chunk * kChunkSize], &vdpState.mem2.VRAM[chunk * kChunkSize], kChunkSize) !=
+                    0) {
+                    changed.Set(chunk);
+                }
             }
-            size_t end = chunk;
-            while (end < kVRAMDirtyChunks && vramDirty[end] != 0) {
-                vramDirty[end] = 0;
-                ++end;
+        }
+        vramDirty = changed;
+    }
+
+    /// @brief Sends the VRAM chunks that changed since the last call to the GPU.
+    void VDP2FlushVRAM() {
+        if (!vramOnGpuValid) {
+            vramOnGpuValid = true;
+            vramDirty.ClearAll();
+            std::memcpy(vramOnGpu.data(), vdpState.mem2.VRAM.data(), vramOnGpu.size());
+            gpu->UploadVRAM(0, vramOnGpu.data(), static_cast<uint32>(vramOnGpu.size()));
+            ++vramContentGeneration;
+            return;
+        }
+        VDP2DropSameVRAMWrites();
+        if (!vramDirty) {
+            return;
+        }
+
+        // Chunks with only a few others between them go together (the ones between are sent as they are)
+        constexpr size_t kChunkSize = size_t{1} << kVRAMDirtyChunkShift;
+        constexpr size_t kMaxGap = 4;
+        size_t count = 0;
+        size_t start = vramDirty.FindNext(count);
+        while (start < vramDirty.Size()) {
+            size_t end = start + count;
+            size_t next = vramDirty.FindNext(count, end);
+            while (next < vramDirty.Size() && next - end <= kMaxGap) {
+                end = next + count;
+                next = vramDirty.FindNext(count, end);
             }
-            gpu->UploadVRAM(static_cast<uint32>(chunk * kChunkSize), &vdpState.mem2.VRAM[chunk * kChunkSize],
-                            static_cast<uint32>((end - chunk) * kChunkSize));
-            chunk = end;
+            const size_t offset = start * kChunkSize;
+            const size_t size = (end - start) * kChunkSize;
+            std::memcpy(&vramOnGpu[offset], &vdpState.mem2.VRAM[offset], size);
+            gpu->UploadVRAM(static_cast<uint32>(offset), &vramOnGpu[offset], static_cast<uint32>(size));
+            start = next;
+        }
+        vramDirty.ClearAll();
+        ++vramContentGeneration;
+    }
+
+    void VDP2HashCRAM() {
+        committedCRAMHashes[0] = CalcHash128(committedCRAMColors.data(), sizeof(committedCRAMColors));
+        committedCRAMHashes[1] = CalcHash128(committedCRAMRotCoeffs.data(), committedCRAMRotCoeffs.size());
+    }
+
+    /// @brief Takes CRAM writes that left the contents as they were as applied.
+    void VDP2DropSameCRAMWrites() {
+        if (appliedCramGeneration != cramGeneration &&
+            std::memcmp(committedCRAMColors.data(), cpuCRAMColorCache.data(), sizeof(committedCRAMColors)) == 0 &&
+            std::memcmp(committedCRAMRotCoeffs.data(), &vdpState.mem2.CRAM[kVDP2CRAMSize / 2],
+                        committedCRAMRotCoeffs.size()) == 0) {
+            appliedCramGeneration = cramGeneration;
         }
     }
 
     /// @brief Makes the CRAM state the passes use match the current one.
     void VDP2FlushCRAM() {
+        VDP2DropSameCRAMWrites();
         if (appliedCramGeneration == cramGeneration) {
             return;
         }
@@ -520,6 +677,7 @@ struct MetalVDPRenderer::Impl {
         committedCRAMColors = cpuCRAMColorCache;
         std::memcpy(committedCRAMRotCoeffs.data(), &vdpState.mem2.CRAM[kVDP2CRAMSize / 2],
                     committedCRAMRotCoeffs.size());
+        VDP2HashCRAM();
     }
 
     void VDP2UpdateCommonRenderParams() {
@@ -798,7 +956,10 @@ struct MetalVDPRenderer::Impl {
             PackBools<uint32>(regs2.specialFunctionCodes[0].colorMatches) |
             (PackBools<uint32>(regs2.specialFunctionCodes[1].colorMatches) << 8u);
 
-        std::memcpy(committedLayerParams.get(), cpuLayerRenderParams.get(), sizeof(VDP2LayerRenderParams));
+        if (std::memcmp(committedLayerParams.get(), cpuLayerRenderParams.get(), sizeof(VDP2LayerRenderParams)) != 0) {
+            std::memcpy(committedLayerParams.get(), cpuLayerRenderParams.get(), sizeof(VDP2LayerRenderParams));
+            committedLayerParamsHash = CalcHash128(committedLayerParams.get(), sizeof(VDP2LayerRenderParams));
+        }
     }
 
     void VDP2UpdateComposeParams() {
@@ -883,7 +1044,12 @@ struct MetalVDPRenderer::Impl {
     }
 
     void VDP2DrawLineColorBackScreens(uint32 y) {
+        if (y >= kMaxNormalResV) {
+            // (the exclusive monitor modes have more lines than there is room for)
+            return;
+        }
         const VDP2Regs &regs = vdpState.regs2;
+        const std::array<ColorR8G8B8A8, 2> previous{cpuLnclBack[0][y], cpuLnclBack[1][y]};
 
         if (regs.displayEnabledLatch) {
             // Read line color screen color
@@ -907,12 +1073,21 @@ struct MetalVDPRenderer::Impl {
             cpuLnclBack[0][y] = cpuLnclBack[0][y - 1];
             cpuLnclBack[1][y] = cpuLnclBack[1][y - 1];
         }
+
+        if (std::memcmp(&previous[0], &cpuLnclBack[0][y], sizeof(ColorR8G8B8A8)) != 0 ||
+            std::memcmp(&previous[1], &cpuLnclBack[1][y], sizeof(ColorR8G8B8A8)) != 0) {
+            composeLineStale[y] = true;
+        }
     }
 
     void VDP2UpdateRotationParameterBases(uint16 y) {
         VDP2Regs &regs2 = vdpState.regs2;
         if (!regs2.bgEnabled[4] && !regs2.bgEnabled[5]) {
             // Skip if no RBGs are enabled
+            return;
+        }
+        if (y >= kMaxNormalResV) {
+            // (the exclusive monitor modes have more lines than there is room for)
             return;
         }
 
@@ -924,6 +1099,7 @@ struct MetalVDPRenderer::Impl {
             RotationParams &src = regs2.rotParams[i];
 
             const uint32 address = baseAddress + i * 0x80;
+            const VDP2RotParamBase previous = base;
 
             base.tableAddress = address;
 
@@ -953,6 +1129,10 @@ struct MetalVDPRenderer::Impl {
                 const VDP2RotParamBase &prevBase = cpuRotParamBases[i * kMaxNormalResV + y - 1];
                 base.KA = prevBase.KA + bit::extract_signed<6, 25>(vdpState.mem2.ReadVRAM<uint32>(address + 0x58));
             }
+
+            if (std::memcmp(&previous, &base, sizeof(base)) != 0) {
+                rotParamBasesChangedFrom = std::min<uint32>(rotParamBasesChangedFrom, y);
+            }
         }
     }
 
@@ -971,6 +1151,9 @@ struct MetalVDPRenderer::Impl {
             vdp1->SetVRes(v);
         }
         resChangedToInterlaced = !exclusive && v > vdp::kMaxNormalResV && v != VRes;
+        if (h != HRes || v != VRes || exclusive != exclusiveMonitor) {
+            ForgetLines();
+        }
         HRes = h;
         VRes = v;
         exclusiveMonitor = exclusive;
@@ -981,6 +1164,15 @@ struct MetalVDPRenderer::Impl {
         hrFrameScale = 1;
         nextLayerRenderLine = 0;
         nextComposeLine = 0;
+
+        imageChanged = false;
+        rotParamBasesChangedFrom = kMaxNormalResV;
+        if (gpu->TakeFailure()) {
+            // The GPU didn't do the work of some frame (it isn't allowed to while the app is in the background, for
+            // example), so what it has may not be what was sent to it
+            vramOnGpuValid = false;
+            ForgetLines();
+        }
 
         VDP2CalcAccessPatterns();
         VDP2InitNBGs();
@@ -1006,6 +1198,7 @@ struct MetalVDPRenderer::Impl {
 
         // VDP2 reads the VDP1 framebuffer that was just finished. Make sure the render thread is done with it.
         owner.VDP1SyncFB();
+        ++softwareFramebufferGeneration;
         const uint8 displayFB = vdpState.fbIndex.display;
         gpu->UploadSpriteFB(static_cast<uint32>(displayFB * kVDP1FBRAMSize), vdpState.mem1.FBRAM[displayFB].data(),
                             static_cast<uint32>(kVDP1FBRAMSize));
@@ -1025,10 +1218,37 @@ struct MetalVDPRenderer::Impl {
         // (deinterlacing draws the lines of both fields)
         const bool bothFields = cpuCommonRenderParams.enhancements.deinterlace && vdpState.regs2.TVMD.IsInterlaced();
         const uint32 yShift = bothFields ? 1u : 0u;
-        const uint32 startY = nextLayerRenderLine;
-        const uint32 numLines = (y - startY + 1) << yShift;
+        uint32 startY = nextLayerRenderLine;
+        uint32 lastY = y;
         nextLayerRenderLine = y + 1;
 
+        // Leave out the lines at the start and the end that are the same as last time
+        statLines += lastY - startY + 1;
+        if (CanReuseLines(lastY)) {
+            const XXH128Hash key = LayerLineKey();
+            const auto same = [&](uint32 line) {
+                return line < rotParamBasesChangedFrom && layerLineKeys[line] == key;
+            };
+            const uint32 firstY = startY;
+            while (startY <= lastY && same(startY)) {
+                ++startY;
+            }
+            if (startY > lastY) {
+                statLayerLinesReused += lastY - firstY + 1;
+                return;
+            }
+            while (lastY > startY && same(lastY)) {
+                --lastY;
+            }
+            statLayerLinesReused += (startY - firstY) + (y - lastY);
+            std::fill(&layerLineKeys[startY], &layerLineKeys[lastY] + 1, key);
+            std::fill(&composeLineStale[startY], &composeLineStale[lastY] + 1, true);
+            lineKeysKnown = true;
+        } else if (lineKeysKnown) {
+            ForgetLines();
+        }
+
+        const uint32 numLines = (lastY - startY + 1) << yShift;
         cpuCommonRenderParams.startY = startY << yShift;
 
         metal::LayerPassParams pass = MakeLayerPass(numLines);
@@ -1086,10 +1306,36 @@ struct MetalVDPRenderer::Impl {
             return;
         }
 
-        cpuCommonRenderParams.startY = nextComposeLine;
-
-        const uint32 numLines = y - nextComposeLine + 1;
+        uint32 startY = nextComposeLine;
+        uint32 lastY = y;
         nextComposeLine = y + 1;
+
+        // Leave out the lines at the start and the end that are the same as last time
+        if (CanReuseLines(lastY)) {
+            const XXH128Hash key = ComposeLineKey();
+            const auto same = [&](uint32 line) { return !composeLineStale[line] && composeLineKeys[line] == key; };
+            const uint32 firstY = startY;
+            while (startY <= lastY && same(startY)) {
+                ++startY;
+            }
+            if (startY > lastY) {
+                statComposeLinesReused += lastY - firstY + 1;
+                return;
+            }
+            while (lastY > startY && same(lastY)) {
+                --lastY;
+            }
+            statComposeLinesReused += (startY - firstY) + (y - lastY);
+            std::fill(&composeLineKeys[startY], &composeLineKeys[lastY] + 1, key);
+            std::fill(&composeLineStale[startY], &composeLineStale[lastY] + 1, false);
+            lineKeysKnown = true;
+        } else if (lineKeysKnown) {
+            ForgetLines();
+        }
+        imageChanged = true;
+
+        cpuCommonRenderParams.startY = startY;
+        const uint32 numLines = lastY - startY + 1;
 
         metal::ComposePassParams pass{};
         pass.common = &cpuCommonRenderParams;
@@ -1152,10 +1398,13 @@ struct MetalVDPRenderer::Impl {
         // render lines up to Y-1 then sync the state, unless Y=0, in which case we just sync the state.
 
         if (y > 0) {
+            VDP2DropSameVRAMWrites();
+            VDP2DropSameCRAMWrites();
+            const bool vramWritten = static_cast<bool>(vramDirty) || !vramOnGpuValid;
             const bool cramDirty = cramGeneration != appliedCramGeneration;
             const bool layerRenderParamsDirty = layerRenderParamsGeneration != appliedLayerRenderParamsGeneration;
             const bool composeParamsDirty = composeParamsGeneration != appliedComposeParamsGeneration;
-            const bool renderLayers = vramAnyDirty || cramDirty || layerRenderParamsDirty || composeParamsDirty;
+            const bool renderLayers = vramWritten || cramDirty || layerRenderParamsDirty || composeParamsDirty;
             // (a frame composed at a higher resolution draws the sprite layer again for the composition, so it
             // composes what it renders, in step)
             const bool compose = composeParamsDirty || (hrFrame && renderLayers);
@@ -1190,11 +1439,22 @@ struct MetalVDPRenderer::Impl {
                               statHrFrames, statHrChunks, statHrPlaneLines, statHrLines, stats.resyncs, stats.hrBatches,
                               stats.hrWriteEntries, stats.nativePixels / 300.0, stats.nativeSpans / 300.0,
                               stats.hrPixels / 300.0, stats.hrSpans / 300.0);
+            metal::LogMessage("last 300 frames: of %u lines, %u didn't have their layers drawn again and %u weren't composed "
+                              "again; %u images were the same as the one before",
+                              statLines, statLayerLinesReused, statComposeLinesReused, statRepeatedImages);
             statHrFrames = statHrChunks = statHrPlaneLines = statHrLines = 0;
+            statLines = statLayerLinesReused = statComposeLinesReused = statRepeatedImages = 0;
         }
 
         // The image of the previous frame is ready by now; this one follows
-        const metal::FinishedFrame finished = gpu->FinishFrame(HRes, VRes, hrFrame ? hrFrameScale : 1);
+        const uint32 scale = hrFrame ? hrFrameScale : 1;
+        const bool sameImage =
+            !imageChanged && HRes == lastImageHRes && VRes == lastImageVRes && scale == lastImageScale;
+        lastImageHRes = HRes;
+        lastImageVRes = VRes;
+        lastImageScale = scale;
+        statRepeatedImages += sameImage ? 1 : 0;
+        const metal::FinishedFrame finished = gpu->FinishFrame(HRes, VRes, scale, sameImage);
         if (finished.displayed) {
             // (the image went to the frontend's texture; the callback still marks the frame done)
             owner.SwCallbacks.FrameComplete(nullptr, finished.width, finished.height, finished.scale);

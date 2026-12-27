@@ -211,9 +211,15 @@ public:
     /// @param[in] width the width of the image
     /// @param[in] height the height of the image
     /// @param[in] scale the internal resolution scale of the image (the lines composed with `ComposeHR`), or 1
+    /// @param[in] sameImage whether nothing was composed since the frame before, so that the image is the one handed
+    /// over last: a display sink that has it doesn't get it again
     /// @return the image of the frame before this one (the pixels stay valid until the next call), or an empty result
     /// if it isn't available; with a display sink that takes the image, a result marked `displayed` for this frame
-    virtual FinishedFrame FinishFrame(uint32 width, uint32 height, uint32 scale) = 0;
+    virtual FinishedFrame FinishFrame(uint32 width, uint32 height, uint32 scale, bool sameImage) = 0;
+
+    /// @brief Whether the GPU failed to do the work of any frame since the last call. What the passes and uploads of
+    /// that frame should have written isn't there then.
+    virtual bool TakeFailure() = 0;
 
     /// @brief Has FinishFrame copy the image into the sink's textures instead of reading it back (nullptr: read back).
     virtual void SetDisplaySink(std::shared_ptr<MetalDisplaySink> sink) = 0;

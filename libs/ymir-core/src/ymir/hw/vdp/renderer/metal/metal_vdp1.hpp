@@ -81,6 +81,8 @@ public:
         std::memcpy(vramShadow.data(), vdpState.mem1.VRAM.data(), vramShadow.size());
         vramDirty.SetAll();
         VDP1FlushVRAM();
+        TouchFramebuffer(0);
+        TouchFramebuffer(1);
         gpu.Vdp1UploadFBRAM(0, vdpState.mem1.FBRAM.data(), static_cast<uint32>(kVDP1FBRAMSize * 2));
         if (m_deinterlace) {
             gpu.Vdp1UploadFBRAM(static_cast<uint32>(kVDP1FBRAMSize * 2), vdpState.mem1.FBRAM.data(),
@@ -236,6 +238,13 @@ public:
         first = static_cast<uint32>(m_hrDirtyFirst[fbIndex]);
         last = static_cast<uint32>(m_hrDirtyLast[fbIndex]);
         return true;
+    }
+
+    /// @brief A number that changes whenever anything VDP2 reads of the framebuffer of the given index may have changed on
+    /// the GPU: the native framebuffer, the scaled up one and the transparent mesh ones. What was drawn from it can be
+    /// used again for as long as the number stays the same.
+    uint64 FramebufferGeneration(uint8 fbIndex) const {
+        return m_fbGeneration[fbIndex & 1u];
     }
 
     struct Stats {
@@ -395,6 +404,14 @@ private:
     std::array<sint32, 2> m_hrDirtyLast{-1, -1};
     Stats m_stats{};
 
+    /// @brief See FramebufferGeneration.
+    std::array<uint64, 2> m_fbGeneration{1, 1};
+
+    /// @brief Notes that the framebuffer of the given index is about to change on the GPU.
+    void TouchFramebuffer(uint8 fbIndex) {
+        ++m_fbGeneration[fbIndex & 1u];
+    }
+
     void HRClearDirty(uint8 fbIndex) {
         m_hrDirtyFirst[fbIndex] = INT32_MAX;
         m_hrDirtyLast[fbIndex] = -1;
@@ -477,6 +494,8 @@ private:
             if (m_deinterlace) {
                 // The alternate fields start out as the framebuffers
                 SyncFB();
+                TouchFramebuffer(0);
+                TouchFramebuffer(1);
                 gpu.Vdp1UploadFBRAM(static_cast<uint32>(kVDP1FBRAMSize * 2), vdpState.mem1.FBRAM.data(),
                                     static_cast<uint32>(kVDP1FBRAMSize * 2));
             }
@@ -499,6 +518,8 @@ private:
     /// @brief Clears the transparent mesh framebuffers (and their alternate fields) on the GPU.
     void VDP1ClearMeshFramebuffers() {
         const std::vector<uint8> zeros(kVDP1FBRAMSize * 2 * 2, 0);
+        TouchFramebuffer(0);
+        TouchFramebuffer(1);
         gpu.Vdp1UploadFBRAM(static_cast<uint32>(kVDP1FBRAMSize * 2 * 2), zeros.data(),
                             static_cast<uint32>(zeros.size()));
     }
@@ -524,6 +545,7 @@ private:
         metal::Vdp1ResyncPassParams pass{};
         pass.constants = &params;
         pass.constantsSize = sizeof(params);
+        TouchFramebuffer(fbIndex);
         gpu.Vdp1DownsampleHR(pass);
         fbramGpuDirty = true;
     }
@@ -557,6 +579,7 @@ private:
             metal::Vdp1ResyncPassParams pass{};
             pass.constants = &params;
             pass.constantsSize = sizeof(params);
+            TouchFramebuffer(fbIndex);
             gpu.Vdp1ResyncHR(pass);
             m_hrValid[fbIndex] = true;
             HRClearDirty(fbIndex);
@@ -821,6 +844,8 @@ private:
         pass.writes = cpuFBRAMWritesList.data();
         pass.writesSize = static_cast<uint32>(cpuFBRAMWritesList.size() * sizeof(VDP1FBRAMWrite));
         pass.count = constants.writeCount;
+        TouchFramebuffer(static_cast<uint8>(constants.common.displayParams.drawFB));
+        TouchFramebuffer(drawFB);
         gpu.Vdp1WriteFB(pass);
 
         // The scaled up framebuffer gets the pixels that were written
@@ -902,6 +927,9 @@ private:
         pass.constantsSize = sizeof(constants);
         pass.width = (cpuEraseParams.coords.x3 << 3) - (cpuEraseParams.coords.x1 << 3) + 1;
         pass.height = cpuEraseParams.coords.y3 - cpuEraseParams.coords.y1 + 1;
+        // (the shader erases the framebuffer that isn't being drawn to)
+        TouchFramebuffer(static_cast<uint8>(constants.common.displayParams.drawFB ^ 1u));
+        TouchFramebuffer(eraseFB);
         gpu.Vdp1Erase(pass);
 
         if (hrErase) {
@@ -950,6 +978,7 @@ private:
     /// it): they are cleared, as the passes didn't keep them up to date while they weren't in use.
     void VDP1BeginMeshUse(uint8 fbIndex) {
         VDP1SubmitSpans();
+        TouchFramebuffer(fbIndex);
         // (native: the mesh framebuffers and their alternate fields are in the second half of the memory)
         gpu.Vdp1ClearFBRAM(false, static_cast<uint32>(kVDP1FBRAMSize * (4 + fbIndex)),
                            static_cast<uint32>(kVDP1FBRAMSize));
@@ -1070,6 +1099,7 @@ private:
         }
         pass.hr = hr;
         pass.transparentMesh = bit::extract<0>(currPolyDrawShaderIndex) != 0;
+        TouchFramebuffer(static_cast<uint8>(cpuCommonRenderParams.displayParams.drawFB));
         gpu.Vdp1Draw(pass);
 
         fbramGpuDirty = true;
