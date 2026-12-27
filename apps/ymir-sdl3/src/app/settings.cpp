@@ -43,7 +43,9 @@ concept arithmetic_type = std::integral<T> || std::floating_point<T>;
 // - Moved "Video.Deinterlace" and "Video.TransparentMeshes" to "Video.Enhancements.*"
 // v6:
 // - Changed "Video.ForcedAspect" from a double to a Ratio
-inline constexpr int kConfigVersion = 6;
+// v7:
+// - Renamed "General.IncludeNightlyBuilds" to "General.IncludeRollingBuilds"
+inline constexpr int kConfigVersion = 7;
 
 namespace grp {
 
@@ -1038,7 +1040,7 @@ void Settings::ResetToDefaults() {
     general.startPaused = false;
 
     general.checkForUpdates = false;
-    general.includeNightlyBuilds = false;
+    general.includeRollingBuilds = false;
     general.enableDiscordPresence = false;
 
     gui.overrideUIScale = false;
@@ -1261,10 +1263,14 @@ SettingsLoadResult Settings::Load(const std::filesystem::path &path) {
         Parse(tblGeneral, "UseAltSpeed", general.useAltSpeed);
         Parse(tblGeneral, "PauseWhenUnfocused", general.pauseWhenUnfocused);
         Parse(tblGeneral, "AutoSaveState", general.autoSaveState);
-        Parse(tblGeneral, "UnpauseOnDiscLoadd", general.unpauseOnDiscLoad);
+        Parse(tblGeneral, "UnpauseOnDiscLoad", general.unpauseOnDiscLoad);
         Parse(tblGeneral, "StartPaused", general.startPaused);
         Parse(tblGeneral, "CheckForUpdates", general.checkForUpdates);
-        Parse(tblGeneral, "IncludeNightlyBuilds", general.includeNightlyBuilds);
+        if (configVersion >= 7) {
+            Parse(tblGeneral, "IncludeRollingBuilds", general.includeRollingBuilds);
+        } else {
+            Parse(tblGeneral, "IncludeNightlyBuilds", general.includeRollingBuilds);
+        }
         Parse(tblGeneral, "EnableDiscordPresence", general.enableDiscordPresence);
 
         general.screenshotScale = std::clamp(general.screenshotScale, 1, 4);
@@ -1942,7 +1948,7 @@ SettingsSaveResult Settings::Save() {
             {"UnpauseOnDiscLoad", general.unpauseOnDiscLoad},
             {"StartPaused", general.startPaused},
             {"CheckForUpdates", general.checkForUpdates},
-            {"IncludeNightlyBuilds", general.includeNightlyBuilds},
+            {"IncludeRollingBuilds", general.includeRollingBuilds},
             {"EnableDiscordPresence", general.enableDiscordPresence},
 
             {"PathOverrides", toml::table{{

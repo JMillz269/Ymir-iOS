@@ -166,7 +166,7 @@ struct Settings {
         bool startPaused;
 
         bool checkForUpdates;
-        bool includeNightlyBuilds;
+        bool includeRollingBuilds;
 
         bool enableDiscordPresence;
     } general;

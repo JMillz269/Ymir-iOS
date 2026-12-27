@@ -36,10 +36,10 @@
 //     - index 25 -> span 2 pixel 13 (last)
 //     - index 26 -> out of bounds, discarded
 // - Spans are drawn parallel using order-independent algorithms depending on the blending mode
-//   - MSB applies the bit directly to FBRAM with InterlockedOr (or set bits in a dedicated buffer; check which is faster)
+//   - MSB applies the bit directly to FBRAM with InterlockedOr
 //   - Replace and Half-Luminance use InterlockedMax with a sequence number to write the latest version of a pixel to the output
 //   - Shadow increments per-pixel shift counters with InterlockedAdd
-//   - Half-Transparency uses aper-pixel linked lists for order-independent transparency
+//   - Half-Transparency uses per-pixel linked lists for order-independent transparency
 // - The output merger shader applies the output of this shader to the output FBRAM in 32-bit units (2 or 4 pixels at a time)
 //   - Skipped for MSB (unless using a dedicated buffer)
 
@@ -601,7 +601,14 @@ void WriteOutput(int2 coord, OutData data, uint outSlot) {
         coord.y >>= 1;
     }
 
-    outOffset += coord.y * fbSize.x + coord.x;
+    uint pixelOffset = coord.y * fbSize.x + coord.x;
+    if (hrScale == 1) {
+        // The native framebuffer wraps around. The system clipping area can be much larger than it (the coordinates are 13
+        // bits wide), so this also keeps pixels in their own plane and inside the output buffers (Metal doesn't discard
+        // writes that are out of bounds, unlike Direct3D).
+        pixelOffset &= (kVDP1FBSize >> (pixel8Bits ? 0u : 1u)) - 1u;
+    }
+    outOffset += pixelOffset;
 
 #if POLYSPEC_TRANSPARENT_MESH && POLYSPEC_SHADING_MODE != POLYSPEC_SHADING_MODE_MSB
     // (like the software renderer, MSB On sets the bit in the framebuffer for mesh sprites too)

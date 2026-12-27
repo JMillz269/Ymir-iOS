@@ -1184,6 +1184,13 @@ private:
         // (the spans of the command are clipped to the same area)
         m_spanSysClipH = static_cast<sint32>(cmdParams.sysClip.h);
         m_spanSysClipV = static_cast<sint32>(cmdParams.sysClip.v);
+        if (m_hrPass) {
+            // The clipping area can be much larger than the framebuffer (its coordinates are 13 bits wide). The scaled up
+            // framebuffer doesn't wrap around, so don't make the GPU go through pixels it's going to discard.
+            const VDP1RegTVMR &tvmr = vdpState.regs1.tvmr;
+            m_spanSysClipH = std::min(m_spanSysClipH, static_cast<sint32>(tvmr.fbSizeH * m_hrScale) - 1);
+            m_spanSysClipV = std::min(m_spanSysClipV, static_cast<sint32>(tvmr.fbSizeV * m_hrScale) - 1);
+        }
 
         cmdParams.cmdcolr = data.color;
         cmdParams.cmdpmod = data.mode.u16;
@@ -1920,17 +1927,17 @@ private:
     void VDP1Cmd_SetUserClipping(uint32 cmdAddress) {
         VDP1State &state = vdpState.state1;
         const sint32 doubleV = m_doubleV ? 1 : 0;
-        state.userClipX0 = bit::extract<0, 9>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x0C));
-        state.userClipX1 = bit::extract<0, 9>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x14));
-        state.userClipY0 = bit::extract<0, 8>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x0E));
-        state.userClipY1 = bit::extract<0, 8>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x16));
+        state.userClipX0 = bit::extract<0, 12>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x0C));
+        state.userClipX1 = bit::extract<0, 12>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x14));
+        state.userClipY0 = bit::extract<0, 12>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x0E));
+        state.userClipY1 = bit::extract<0, 12>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x16));
     }
 
     void VDP1Cmd_SetSystemClipping(uint32 cmdAddress) {
         VDP1State &state = vdpState.state1;
         const sint32 doubleV = m_doubleV ? 1 : 0;
-        state.sysClipH = bit::extract<0, 9>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x14));
-        state.sysClipV = bit::extract<0, 8>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x16));
+        state.sysClipH = bit::extract<0, 12>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x14));
+        state.sysClipV = bit::extract<0, 12>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x16));
     }
 
     void VDP1Cmd_SetLocalCoordinates(uint32 cmdAddress) {
