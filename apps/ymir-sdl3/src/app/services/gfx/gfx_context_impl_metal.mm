@@ -1075,7 +1075,37 @@ struct MetalGraphicsContext::Impl {
         return {};
     }
 
+    uint32 memoryLogFrames = 0;
+
+    /// Logs the Metal memory the display takes, now and then
+    void LogMemory() {
+        if (!ymir::perf::detailedLog.load(std::memory_order_relaxed)) {
+            memoryLogFrames = 0;
+            return;
+        }
+        if (memoryLogFrames++ % 3000 != 0) {
+            return;
+        }
+        NSUInteger textureBytes = 0;
+        NSUInteger stagingBytes = 0;
+        for (const auto &[textureID, texture] : textures) {
+            textureBytes += texture.resource.allocatedSize;
+            for (id<MTLBuffer> buffer : texture.stagingBuffers) {
+                stagingBytes += buffer.length;
+            }
+        }
+        const NSUInteger upscalerBytes =
+            fxInput.allocatedSize + fxOutput.allocatedSize + fxDepth.allocatedSize + fxMotion.allocatedSize;
+        ymir::vdp::metal::LogMessage(
+            "display: %.0f MB of Metal memory for %zu textures, %.0f MB for uploading to them, %.0f MB for the images of "
+            "MetalFX, about %.0f MB for the screen (%ux%u); in use by the whole app: %.0f MB",
+            textureBytes / 1048576.0, textures.size(), stagingBytes / 1048576.0, upscalerBytes / 1048576.0,
+            3.0 * framebufferWidth * framebufferHeight * 4 / 1048576.0, framebufferWidth, framebufferHeight,
+            device.currentAllocatedSize / 1048576.0);
+    }
+
     util::ValueResult<PresentResult> Present() {
+        LogMemory();
         if (currentDrawable != nil && renderEncoderFrame == nil) {
             EnsureMainRenderEncoder();
         }
