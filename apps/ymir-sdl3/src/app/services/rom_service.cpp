@@ -359,7 +359,8 @@ void ROMService::LoadRecommendedCartridge() {
             m_context.EnqueueEvent(
                 events::gui::ShowError(fmt::format("Failed to load external backup memory: {}", error.message())));
         } else {
-            m_context.EnqueueEvent(events::emu::InsertBackupMemoryCartridge(cartPath));
+            // (the image is for this game only, so it doesn't replace the one in the settings)
+            m_context.EnqueueEvent(events::emu::InsertBackupMemoryCartridge(cartPath, false));
         }
         break;
     }

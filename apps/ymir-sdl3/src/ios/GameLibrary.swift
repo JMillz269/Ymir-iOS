@@ -475,13 +475,18 @@ enum ImportService {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
             let destination = folder.appendingPathComponent(url.lastPathComponent)
+            // (copied under another name first: the file at the destination may be the chosen one itself, and stays
+            // there if the copy fails)
+            let partial = folder.appendingPathComponent(".\(UUID().uuidString).partial")
             do {
+                try fm.copyItem(at: url, to: partial)
                 if fm.fileExists(atPath: destination.path) {
                     try fm.removeItem(at: destination)
                 }
-                try fm.copyItem(at: url, to: destination)
+                try fm.moveItem(at: partial, to: destination)
                 outcome.copied += 1
             } catch {
+                try? fm.removeItem(at: partial)
                 outcome.failed += 1
             }
         }

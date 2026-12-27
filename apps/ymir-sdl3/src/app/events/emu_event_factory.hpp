@@ -114,7 +114,7 @@ EmuEvent DumpMemRegion(const ui::mem_view::MemoryViewerState &memView);
 
 EmuEvent InsertPeripheral(uint32 port, ymir::peripheral::PeripheralType type);
 
-EmuEvent InsertBackupMemoryCartridge(std::filesystem::path path);
+EmuEvent InsertBackupMemoryCartridge(std::filesystem::path path, bool updateSettings = true);
 EmuEvent Insert8MbitDRAMCartridge();
 EmuEvent Insert32MbitDRAMCartridge();
 EmuEvent Insert48MbitDRAMCartridge();

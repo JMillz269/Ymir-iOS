@@ -382,7 +382,7 @@ EmuEvent InsertPeripheral(uint32 port, ymir::peripheral::PeripheralType type) {
     });
 }
 
-EmuEvent InsertBackupMemoryCartridge(std::filesystem::path path) {
+EmuEvent InsertBackupMemoryCartridge(std::filesystem::path path, bool updateSettings) {
     return RunFunction([=](SharedContext &ctx) {
         // Prevent loading the internal backup RAM file as backup memory cartridge
         auto &settings = ctx.serviceLocator.GetRequired<Settings>();
@@ -399,8 +399,10 @@ EmuEvent InsertBackupMemoryCartridge(std::filesystem::path path) {
         case bup::BackupMemoryImageLoadResult::Success: //
         {
             auto *cart = ctx.saturn.instance->InsertCartridge<cart::BackupMemoryCartridge>(std::move(bupMem));
-            settings.cartridge.backupRAM.capacity = SizeToCapacity(cart->GetBackupMemory().Size());
-            settings.cartridge.backupRAM.imagePath = path;
+            if (updateSettings) {
+                settings.cartridge.backupRAM.capacity = SizeToCapacity(cart->GetBackupMemory().Size());
+                settings.cartridge.backupRAM.imagePath = path;
+            }
             devlog::info<grp::base>("External backup memory cartridge loaded from {}", path);
             break;
         }
@@ -577,8 +579,9 @@ EmuEvent InsertCartridgeFromSettings() {
         {
             // TODO: deduplicate code
 
-            // Don't even bother if no path was specified
+            // Don't leave the previous cartridge in the slot if no path was specified
             if (cartSettings.rom.imagePath.empty()) {
+                ctx.saturn.instance->RemoveCartridge();
                 break;
             }
 
