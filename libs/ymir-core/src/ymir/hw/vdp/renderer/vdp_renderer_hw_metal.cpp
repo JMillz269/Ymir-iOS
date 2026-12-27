@@ -1171,6 +1171,9 @@ struct MetalVDPRenderer::Impl {
             // The GPU didn't do the work of some frame (it isn't allowed to while the app is in the background, for
             // example), so what it has may not be what was sent to it
             vramOnGpuValid = false;
+            if (vdp1) {
+                vdp1->ResendVRAM();
+            }
             ForgetLines();
         }
 
@@ -1427,7 +1430,15 @@ struct MetalVDPRenderer::Impl {
 
         ++statFrames;
         statHrFrames += hrFrame ? 1 : 0;
-        if (statFrames % 300 == 0 && ymir::perf::detailedLog.load(std::memory_order_relaxed)) {
+        if (!ymir::perf::detailedLog.load(std::memory_order_relaxed)) {
+            // (counting starts over when the log is turned on)
+            if (vdp1) {
+                (void)vdp1->TakeStats();
+            }
+            statFrames = 0;
+            statHrFrames = statHrChunks = statHrPlaneLines = statHrLines = 0;
+            statLines = statLayerLinesReused = statComposeLinesReused = statRepeatedImages = 0;
+        } else if (statFrames % 300 == 0) {
             MetalVDP1::Stats stats{};
             if (vdp1) {
                 stats = vdp1->TakeStats();

@@ -159,9 +159,11 @@ public:
     /// @brief Applies writes made by the CPU to the framebuffer.
     virtual void Vdp1WriteFB(const Vdp1FBWritePassParams &params) = 0;
 
-    /// @brief Creates the scaled up (internal resolution) VDP1 framebuffers, large enough for the highest scale (4x).
-    /// Has to be called after `EnableVdp1` and before any of the passes that work with them.
-    virtual bool Vdp1EnableHR(std::string &error) = 0;
+    /// @brief Creates the scaled up (internal resolution) VDP1 framebuffers, large enough for the given scale (2 to 4).
+    /// Has to be called after `EnableVdp1` and before any of the passes that work with them. If the ones there are too
+    /// small they are replaced, and what was in them is lost.
+    /// @param[out] error receives a description of the problem if it fails (the ones there are left alone then)
+    virtual bool Vdp1EnableHR(uint32 scale, std::string &error) = 0;
 
     /// @brief Fills a scaled up framebuffer from the native one.
     virtual void Vdp1ResyncHR(const Vdp1ResyncPassParams &params) = 0;

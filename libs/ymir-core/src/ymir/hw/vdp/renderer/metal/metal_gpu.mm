@@ -13,9 +13,10 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
-#include <mutex>
 #include <cstring>
 #include <ctime>
+#include <memory>
+#include <mutex>
 #include <pthread.h>
 #include <string>
 #include <unordered_map>
@@ -79,22 +80,20 @@ namespace {
     constexpr NSUInteger kTexelBufferWidth = 4096;
 
     /// Entries of the buffers with an entry for every pixel of the VDP1 framebuffer (internal sprite output and OIT list
-    /// heads): the framebuffer and the transparent mesh one, each with its alternate field at the native size, or the
-    /// scaled up framebuffer and mesh one; the area a shader can address in them is a multiple of the width of a texel
-    /// buffer
-    constexpr NSUInteger kVDP1PixelBufferEntries =
-        std::max<NSUInteger>(kVDP1FBRAMSize * 2 * 2, 512 * 256 * kMaxHRScale * kMaxHRScale * 2);
-
-    /// Pixels in the buffers the finished images are copied to: the largest image, scaled up by the highest internal
-    /// resolution if that is larger
-    constexpr NSUInteger kReadbackPixels =
-        std::max<NSUInteger>(kMaxResH * kMaxResV, kMaxNormalResH * kMaxNormalResV * kMaxHRScale * kMaxHRScale);
+    /// heads) for an internal resolution scale: the framebuffer and the transparent mesh one, each with its alternate
+    /// field at the native size, or the scaled up framebuffer and mesh one; the area a shader can address in them is a
+    /// multiple of the width of a texel buffer
+    constexpr NSUInteger VDP1PixelBufferEntries(uint32 scale) {
+        return std::max<NSUInteger>(kVDP1FBRAMSize * 2 * 2, 512 * 256 * scale * scale * 2);
+    }
 
     /// Frames that can be in the GPU's hands at the same time
     constexpr uint32 kNumFrameSlots = 3;
 
-    /// Memory for the data of the passes of a frame
-    constexpr NSUInteger kArenaSize = 32u * 1024u * 1024u;
+    /// Memory for the data of the passes of a frame. It starts out with room for what games need and is doubled when a
+    /// frame needs more, up to the largest size (a frame that needs even more is submitted in parts).
+    constexpr NSUInteger kInitialArenaSize = 8u * 1024u * 1024u;
+    constexpr NSUInteger kMaxArenaSize = 32u * 1024u * 1024u;
 
     /// Everything the shaders can be bound to
     enum class Res {
@@ -210,10 +209,11 @@ namespace {
         id<MTLTexture> texture = nil; // view of the data as a texture, for shaders that read it like a texel buffer
     };
 
-    /// Makes the command buffer report to the log if the GPU fails to run it
-    void WatchCommandBuffer(id<MTLCommandBuffer> cmdBuf, const char *what) {
+    /// Makes the command buffer report to the log, and set the flag, if the GPU fails to run it
+    void WatchCommandBuffer(id<MTLCommandBuffer> cmdBuf, const char *what, std::shared_ptr<std::atomic<bool>> failed) {
         [cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> buf) {
             if (buf.status == MTLCommandBufferStatusError) {
+                failed->store(true, std::memory_order_release);
                 LogMessage("GPU error in %s: %s", what, [[buf.error description] UTF8String]);
             }
         }];
@@ -377,13 +377,11 @@ public:
 
         for (uint32 i = 0; i < kNumFrameSlots; ++i) {
             FrameSlot &slot = m_slots[i];
-            slot.arena = [device newBufferWithLength:kArenaSize
-                                             options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
-            // (large enough for the image scaled up by the highest internal resolution too)
-            slot.readback = [device newBufferWithLength:kReadbackPixels * sizeof(uint32)
-                                                options:MTLResourceStorageModeShared];
+            // (the readback buffers are made when the first image is read back, which is never if they all go to the
+            // display on the GPU)
+            slot.arena = [device newBufferWithLength:kInitialArenaSize options:kArenaOptions];
             slot.done = dispatch_semaphore_create(1);
-            if (slot.arena == nil || slot.readback == nil) {
+            if (slot.arena == nil) {
                 error = "Could not allocate GPU buffers";
                 return false;
             }
@@ -436,34 +434,23 @@ public:
         }
 
         m_vdp1Vram = [m_device newBufferWithLength:kVDP1VRAMSize options:MTLResourceStorageModePrivate];
-        m_spriteOutBuf = [m_device newBufferWithLength:kVDP1PixelBufferEntries * sizeof(uint32)
-                                               options:MTLResourceStorageModePrivate];
-        m_listHeadsBuf = [m_device newBufferWithLength:kVDP1PixelBufferEntries * sizeof(uint32)
-                                               options:MTLResourceStorageModePrivate];
         m_fragments = [m_device newBufferWithLength:kMaxVDP1OITFragmentsPerDispatch * sizeof(VDP1OITFragment)
                                             options:MTLResourceStorageModePrivate];
         m_fbramReadback = [m_device newBufferWithLength:kVDP1FBRAMSize * 2 options:MTLResourceStorageModeShared];
         m_vramReadback = [m_device newBufferWithLength:kVDP1VRAMSize options:MTLResourceStorageModeShared];
-        if (m_vramReadback == nil || m_vdp1Vram == nil || m_spriteOutBuf == nil || m_listHeadsBuf == nil || m_fragments == nil ||
-            m_fbramReadback == nil) {
+        PixelBuffers pixelBuffers{};
+        if (m_vramReadback == nil || m_vdp1Vram == nil || m_fragments == nil || m_fbramReadback == nil ||
+            !CreatePixelBuffers(1, pixelBuffers)) {
             error = "Could not allocate GPU memory for VDP1";
             return false;
         }
-
-        // Shaders access the pixel buffers as texel buffers (and atomically, through the buffers themselves)
-        m_spriteOutTex = CreateBufferTexture(m_spriteOutBuf, kVDP1PixelBufferEntries);
-        m_listHeadsTex = CreateBufferTexture(m_listHeadsBuf, kVDP1PixelBufferEntries);
-        if (m_spriteOutTex == nil || m_listHeadsTex == nil) {
-            error = "Could not create GPU textures for VDP1";
-            return false;
-        }
+        UsePixelBuffers(pixelBuffers);
 
         // Initial contents: no output pixels, empty fragment lists, empty framebuffers
         id<MTLCommandBuffer> cmdBuf = [m_queue commandBuffer];
-        WatchCommandBuffer(cmdBuf, "VDP1 initialization");
+        WatchCommandBuffer(cmdBuf, "VDP1 initialization", m_failed);
         id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
-        [blit fillBuffer:m_spriteOutBuf range:NSMakeRange(0, m_spriteOutBuf.length) value:0x00];
-        [blit fillBuffer:m_listHeadsBuf range:NSMakeRange(0, m_listHeadsBuf.length) value:0xFF];
+        ClearPixelBuffers(blit, pixelBuffers);
         [blit fillBuffer:m_fbram range:NSMakeRange(0, m_fbram.length) value:0x00];
         [blit fillBuffer:m_vdp1Vram range:NSMakeRange(0, m_vdp1Vram.length) value:0x00];
         [blit endEncoding];
@@ -502,42 +489,55 @@ public:
         [blit endEncoding];
     }
 
-    bool Vdp1EnableHR(std::string &error) override {
-        if (m_fbramHR != nil) {
+    bool Vdp1EnableHR(uint32 scale, std::string &error) override {
+        scale = std::clamp<uint32>(scale, 2, kMaxHRScale);
+        if (scale <= m_hrBuffersScale) {
             return true;
         }
-        m_hrFbWrite.vdp1 = true;
-        m_hrResync.vdp1 = true;
-        m_hrDownsample.vdp1 = true;
-        if (!CreatePipeline(kHRFBWriteShaderPath, m_hrFbWrite, error) ||
-            !CreatePipeline(kHRResyncShaderPath, m_hrResync, error) ||
-            !CreatePipeline(kHRDownsampleShaderPath, m_hrDownsample, error) ||
-            !CreatePipeline(kHRComposeShaderPath, m_hrCompose, error) ||
-            !CreatePipeline(kHRReplicateShaderPath, m_hrReplicate, error)) {
-            return false;
+        if (m_hrReplicate.state == nil) {
+            m_hrFbWrite.vdp1 = true;
+            m_hrResync.vdp1 = true;
+            m_hrDownsample.vdp1 = true;
+            if (!CreatePipeline(kHRFBWriteShaderPath, m_hrFbWrite, error) ||
+                !CreatePipeline(kHRResyncShaderPath, m_hrResync, error) ||
+                !CreatePipeline(kHRDownsampleShaderPath, m_hrDownsample, error) ||
+                !CreatePipeline(kHRComposeShaderPath, m_hrCompose, error) ||
+                !CreatePipeline(kHRReplicateShaderPath, m_hrReplicate, error)) {
+                return false;
+            }
+            m_hrStatsBuf = [m_device newBufferWithLength:16 options:MTLResourceStorageModeShared];
+            if (m_hrStatsBuf != nil) {
+                std::memset([m_hrStatsBuf contents], 0, 16);
+            }
         }
-        m_hrStatsBuf = [m_device newBufferWithLength:16 options:MTLResourceStorageModeShared];
-        if (m_hrStatsBuf != nil) {
-            std::memset([m_hrStatsBuf contents], 0, 16);
-        }
-        m_compositeHR = Create2DTexture(MTLPixelFormatRGBA8Unorm, kMaxNormalResH * kMaxHRScale,
-                                        kMaxNormalResV * kMaxHRScale, 1);
-        if (m_compositeHR == nil) {
-            error = "Could not allocate the GPU textures for the VDP2 internal resolution output";
-            return false;
-        }
+
+        // Everything is only as large as the scale needs: at 4x it takes over 50 MB
+        id<MTLTexture> compositeHR =
+            Create2DTexture(MTLPixelFormatRGBA8Unorm, kMaxNormalResH * scale, kMaxNormalResV * scale, 1);
         // (two framebuffers of 512x256 16-bit pixels, scaled up, then their transparent mesh framebuffers)
-        const NSUInteger bytes = kVDP1FBRAMSize * 2 * 2 * kMaxHRScale * kMaxHRScale;
-        m_fbramHR = [m_device newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
-        if (m_fbramHR == nil) {
-            error = "Could not allocate GPU memory for the VDP1 internal resolution framebuffers";
+        id<MTLBuffer> fbramHR = [m_device newBufferWithLength:kVDP1FBRAMSize * 2 * 2 * scale * scale
+                                                      options:MTLResourceStorageModePrivate];
+        PixelBuffers pixelBuffers{};
+        if (compositeHR == nil || fbramHR == nil || !CreatePixelBuffers(scale, pixelBuffers)) {
+            error = "Could not allocate GPU memory for the internal resolution";
             return false;
         }
-        EnsureFrame();
-        EndEncoder();
-        id<MTLBlitCommandEncoder> blit = [m_cmdBuf blitCommandEncoder];
-        [blit fillBuffer:m_fbramHR range:NSMakeRange(0, m_fbramHR.length) value:0x00];
+
+        // (the GPU may still be drawing with the ones these replace; the command buffers keep them until they're done)
+        id<MTLCommandBuffer> cmdBuf = [m_queue commandBuffer];
+        WatchCommandBuffer(cmdBuf, "internal resolution initialization", m_failed);
+        id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+        ClearPixelBuffers(blit, pixelBuffers);
+        [blit fillBuffer:fbramHR range:NSMakeRange(0, fbramHR.length) value:0x00];
         [blit endEncoding];
+        [cmdBuf commit];
+        [cmdBuf waitUntilCompleted];
+
+        UsePixelBuffers(pixelBuffers);
+        m_compositeHR = compositeHR;
+        m_fbramHR = fbramHR;
+        m_hrReadback = nil;
+        m_hrBuffersScale = scale;
         return true;
     }
 
@@ -783,8 +783,8 @@ public:
 
     void Vdp1DebugPixelBuffers(uint32 &listHeads, uint32 &spriteOut, uint32 &firstHeadIndex,
                                uint32 &firstHeadValue) override {
-        const NSUInteger bytes = kVDP1PixelBufferEntries * sizeof(uint32);
-        if (m_debugHeads == nil) {
+        const NSUInteger bytes = m_spriteOutBuf.length;
+        if (m_debugHeads == nil || m_debugHeads.length < bytes) {
             m_debugHeads = [m_device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
             m_debugOut = [m_device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
         }
@@ -802,7 +802,7 @@ public:
         spriteOut = 0;
         firstHeadIndex = ~0u;
         firstHeadValue = 0;
-        for (NSUInteger i = 0; i < kVDP1PixelBufferEntries; ++i) {
+        for (NSUInteger i = 0; i < m_listHeadsBuf.length / sizeof(uint32); ++i) {
             if (heads[i] != 0xFFFFFFFFu) {
                 if (listHeads++ == 0) {
                     firstHeadIndex = static_cast<uint32>(i);
@@ -839,9 +839,9 @@ public:
 
     /// Logs the fragment lists of some pixels (for diagnostics)
     void DebugLogFragmentChains(const Vdp1DrawParams &params) {
-        const NSUInteger headBytes = kVDP1PixelBufferEntries * sizeof(uint32);
+        const NSUInteger headBytes = m_listHeadsBuf.length;
         const NSUInteger fragBytes = kMaxVDP1OITFragmentsPerDispatch * sizeof(VDP1OITFragment);
-        if (m_debugHeads == nil) {
+        if (m_debugHeads == nil || m_debugHeads.length < headBytes) {
             m_debugHeads = [m_device newBufferWithLength:headBytes options:MTLResourceStorageModeShared];
             m_debugOut = [m_device newBufferWithLength:headBytes options:MTLResourceStorageModeShared];
         }
@@ -863,7 +863,7 @@ public:
         const uint32 *heads = static_cast<const uint32 *>([m_debugHeads contents]);
         const VDP1OITFragment *frags = static_cast<const VDP1OITFragment *>([m_debugFrags contents]);
         uint32 nonEmpty = 0;
-        for (NSUInteger i = 0; i < kVDP1PixelBufferEntries; ++i) {
+        for (NSUInteger i = 0; i < m_listHeadsBuf.length / sizeof(uint32); ++i) {
             nonEmpty += heads[i] != 0xFFFFFFFFu;
         }
         LogMessage("OIT draw #%u: %u pixels with fragments, %u spans, %u pixels", m_logChains, nonEmpty,
@@ -1082,7 +1082,11 @@ public:
                   threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     }
 
-    FinishedFrame FinishFrame(uint32 width, uint32 height, uint32 scale) override {
+    bool TakeFailure() override {
+        return m_failed->exchange(false, std::memory_order_acquire);
+    }
+
+    FinishedFrame FinishFrame(uint32 width, uint32 height, uint32 scale, bool sameImage) override {
         const bool detailedLog = ymir::perf::detailedLog.load(std::memory_order_relaxed);
         if (detailedLog) {
             SampleFrameTimes();
@@ -1092,6 +1096,11 @@ public:
             m_frameTimes = {};
             m_threadTotalsMs.clear();
             m_logFrames = 0;
+            m_waitMicros = 0;
+            m_logComputeEncoders = m_logBlitEncoders = m_logUploads = 0;
+            m_gpuMicros.store(0, std::memory_order_relaxed);
+            m_gpuMaxMicros.store(0, std::memory_order_relaxed);
+            NoteWaitCounters();
         }
         if (m_hrStatsBuf != nil) {
             static_cast<uint32 *>([m_hrStatsBuf contents])[2] = detailedLog ? 1u : 0u;
@@ -1119,6 +1128,11 @@ public:
                        micros / 300.0 / 1000.0, maxMicros / 1000.0, m_waitMicros / 300.0 / 1000.0, scale,
                        [m_device currentAllocatedSize] / 1048576.0, g_liveGpus.load());
             m_waitMicros = 0;
+            LogMessage("last 300 frames, per frame: %.1f compute encoders, %.1f blit encoders, %.1f uploads; the renderer's "
+                       "own Metal memory %.0f MB (of which %.0f MB for the data of the passes)",
+                       m_logComputeEncoders / 300.0, m_logBlitEncoders / 300.0, m_logUploads / 300.0,
+                       OwnMemory() / 1048576.0, ArenaMemory() / 1048576.0);
+            m_logComputeEncoders = m_logBlitEncoders = m_logUploads = 0;
             LogFrameTimes();
             if (m_hrStatsBuf != nil) {
                 uint32 *counts = static_cast<uint32 *>([m_hrStatsBuf contents]);
@@ -1151,9 +1165,13 @@ public:
         // Hand the image to the display on the GPU if it takes it, or copy it out of the GPU
         EndEncoder();
         ymir::vdp::MetalDisplaySink::Target target{};
-        const bool toSink = m_displaySink != nullptr && width > 0 && height > 0 &&
+        // (the display has the image already if it's the one it got last)
+        const bool sinkHasImage = sameImage && m_displaySink != nullptr && m_sinkHasLastImage;
+        const bool toSink = !sinkHasImage && m_displaySink != nullptr && width > 0 && height > 0 &&
                             m_displaySink->AcquireTarget(width, height, scale, target) && target.texture != nullptr;
-        if (toSink) {
+        if (sinkHasImage) {
+            // Nothing to copy
+        } else if (toSink) {
             const uint32 outWidth = width * scale;
             const uint32 outHeight = height * scale;
             if (target.releaseEvent != nullptr) {
@@ -1174,7 +1192,7 @@ public:
             if (target.readyEvent != nullptr) {
                 [m_cmdBuf encodeSignalEvent:(__bridge id<MTLSharedEvent>)target.readyEvent value:target.readyValue];
             }
-        } else if (width > 0 && height > 0) {
+        } else if (width > 0 && height > 0 && EnsureReadback(slot, width * scale * height * scale * sizeof(uint32))) {
             id<MTLBlitCommandEncoder> blit = [m_cmdBuf blitCommandEncoder];
             const uint32 outWidth = width * scale;
             const uint32 outHeight = height * scale;
@@ -1253,9 +1271,12 @@ public:
         m_cmdBuf = nil;
 
         FinishedFrame result{};
-        if (toSink) {
+        m_sinkHasLastImage = toSink || sinkHasImage;
+        if (m_sinkHasLastImage) {
             // (the display waits for the copy on the GPU; nothing to wait for here)
-            m_displaySink->TargetSubmitted(target.readyValue);
+            if (toSink) {
+                m_displaySink->TargetSubmitted(target.readyValue);
+            }
             result.displayed = true;
             result.width = width;
             result.height = height;
@@ -1273,7 +1294,7 @@ public:
             [prev.lastBuf waitUntilCompleted];
             m_waitMicros += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - waitStart)
                                 .count();
-            result.pixels = static_cast<const uint32 *>([prev.readback contents]);
+            result.pixels = prev.readback != nil ? static_cast<const uint32 *>([prev.readback contents]) : nullptr;
             result.width = prev.width;
             result.height = prev.height;
             result.scale = prev.scale;
@@ -1289,11 +1310,18 @@ public:
         m_displaySink = std::move(sink);
         // (a frame read back before has nothing to do with the next one read back)
         m_hasPrevious = false;
+        m_sinkHasLastImage = false;
         LogMessage("finished images %s", m_displaySink ? "go straight to the display" : "are read back to the CPU");
     }
 
 private:
     std::shared_ptr<ymir::vdp::MetalDisplaySink> m_displaySink;
+
+    /// Whether the display sink has the image of the last frame
+    bool m_sinkHasLastImage = false;
+
+    static constexpr MTLResourceOptions kArenaOptions =
+        MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined;
 
     struct FrameSlot {
         id<MTLBuffer> arena = nil;
@@ -1388,6 +1416,7 @@ private:
     std::atomic<uint64_t> m_gpuMicros{0};
     std::atomic<uint64_t> m_gpuMaxMicros{0};
     bool m_bindHR = false;         ///< whether VDP1 passes being recorded work on the scaled up framebuffers
+    uint32 m_hrBuffersScale = 0; ///< the scale the buffers and textures of the internal resolution are large enough for
     id<MTLBuffer> m_vdp1Vram = nil;
     id<MTLBuffer> m_spriteOutBuf = nil;
     id<MTLBuffer> m_listHeadsBuf = nil;
@@ -1417,7 +1446,23 @@ private:
     bool m_frameStarted = false;
 
     id<MTLCommandBuffer> m_cmdBuf = nil;
+    // (at most one of the two is there at a time)
     id<MTLComputeCommandEncoder> m_encoder = nil;
+    id<MTLBlitCommandEncoder> m_uploadEncoder = nil; ///< open while uploads follow one another
+    /// The parts of buffers written by the uploads in the open encoder
+    struct UploadRange {
+        const void *buffer;
+        NSUInteger start, end;
+    };
+    std::vector<UploadRange> m_uploadRanges;
+
+    /// Set when the GPU fails to run a command buffer (shared with their completion handlers)
+    std::shared_ptr<std::atomic<bool>> m_failed = std::make_shared<std::atomic<bool>>(false);
+
+    // Counts for the log
+    uint32 m_logComputeEncoders = 0;
+    uint32 m_logBlitEncoders = 0;
+    uint32 m_logUploads = 0;
 
     NSUInteger m_arenaOffset = 0;
     uint64 m_arenaGeneration = 0;
@@ -1508,6 +1553,41 @@ private:
         return ts.tv_sec * 1000.0 + ts.tv_nsec / 1000000.0;
     }
 
+    /// Has the next report of the waits start from now
+    void NoteWaitCounters() {
+        m_lastEmuWaitNs = ymir::perf::emuWaitNs.load(std::memory_order_relaxed);
+        m_lastGuiWaitNs = ymir::perf::guiWaitNs.load(std::memory_order_relaxed);
+        m_lastSH2Ns = ymir::perf::sh2Ns.load(std::memory_order_relaxed);
+        m_lastFrameDelayNs = ymir::perf::frameDelayNs.load(std::memory_order_relaxed);
+    }
+
+    /// The Metal memory taken by the data of the passes
+    NSUInteger ArenaMemory() const {
+        NSUInteger bytes = 0;
+        for (const FrameSlot &slot : m_slots) {
+            bytes += slot.arena.length;
+        }
+        return bytes;
+    }
+
+    /// The Metal memory this renderer has allocated
+    NSUInteger OwnMemory() const {
+        NSUInteger bytes = ArenaMemory();
+        for (const FrameSlot &slot : m_slots) {
+            bytes += slot.readback.length;
+        }
+        for (id<MTLResource> resource : {(id<MTLResource>)m_vram, (id<MTLResource>)m_fbram, (id<MTLResource>)m_vdp1Vram,
+                                         (id<MTLResource>)m_spriteOutBuf, (id<MTLResource>)m_listHeadsBuf,
+                                         (id<MTLResource>)m_fragments, (id<MTLResource>)m_fbramReadback,
+                                         (id<MTLResource>)m_vramReadback, (id<MTLResource>)m_fbramHR,
+                                         (id<MTLResource>)m_layerOut, (id<MTLResource>)m_spriteAttrs,
+                                         (id<MTLResource>)m_rbgLineColor, (id<MTLResource>)m_colorCalcWindow,
+                                         (id<MTLResource>)m_composite, (id<MTLResource>)m_compositeHR}) {
+            bytes += [resource allocatedSize];
+        }
+        return bytes;
+    }
+
     /// Notes the times of the frame that is being finished (called at the start of every FinishFrame)
     void SampleFrameTimes() {
         const auto now = std::chrono::steady_clock::now();
@@ -1539,7 +1619,6 @@ private:
         m_lastProcessCpuMs = processCpu;
     }
 
-    /// Logs the frame times since the last report and starts over
     /// Logs the threads of the app that used the most CPU time since the last call, per frame
     void LogThreadTimes(uint32 frames) {
         thread_act_array_t threads = nullptr;
@@ -1582,14 +1661,19 @@ private:
             return;
         }
         std::sort(usage.begin(), usage.end(), [](const Usage &a, const Usage &b) { return a.ms > b.ms; });
+        double restMs = 0.0;
+        for (size_t i = 6; i < usage.size(); ++i) {
+            restMs += usage[i].ms;
+        }
         char text[512];
         int n = std::snprintf(text, sizeof(text), "last %u frames, CPU time per frame by thread:", frames);
         for (size_t i = 0; i < usage.size() && i < 6 && n > 0 && n < static_cast<int>(sizeof(text)); ++i) {
             n += std::snprintf(text + n, sizeof(text) - n, " %s %.2f;", usage[i].name.c_str(), usage[i].ms / frames);
         }
-        LogMessage("%s", text);
+        LogMessage("%s all others %.2f", text, restMs / frames);
     }
 
+    /// Logs the frame times since the last report and starts over
     void LogFrameTimes() {
         FrameTimes &t = m_frameTimes;
         if (t.frames == 0) {
@@ -1636,12 +1720,18 @@ private:
         m_arenaOffset = 0;
         ++m_arenaGeneration;
         m_cmdBuf = [m_queue commandBuffer];
-        WatchCommandBuffer(m_cmdBuf, "frame");
+        WatchCommandBuffer(m_cmdBuf, "frame", m_failed);
         m_encoder = nil;
+        m_uploadEncoder = nil;
         m_frameStarted = true;
     }
 
+    /// Ends the encoder that is open, if any
     void EndEncoder() {
+        if (m_uploadEncoder != nil) {
+            [m_uploadEncoder endEncoding];
+            m_uploadEncoder = nil;
+        }
         if (m_encoder != nil) {
             // Every compute encoder waits for the one before it (see EnsureCompute)
             [m_encoder updateFence:m_fence];
@@ -1661,6 +1751,8 @@ private:
 
     void EnsureCompute() {
         if (m_encoder == nil) {
+            EndEncoder(); // (of uploads)
+            ++m_logComputeEncoders;
             if (m_profileBuf != nil && m_profileEncoders.size() < kProfileSamplesPerSlot / 2) {
                 const uint32 index = m_currentSlot * kProfileSamplesPerSlot +
                                      static_cast<uint32>(m_profileEncoders.size()) * 2;
@@ -1690,16 +1782,39 @@ private:
         [m_cmdBuf commit];
         [m_cmdBuf waitUntilCompleted];
         m_cmdBuf = [m_queue commandBuffer];
-        WatchCommandBuffer(m_cmdBuf, "frame");
+        WatchCommandBuffer(m_cmdBuf, "frame", m_failed);
         m_arenaOffset = 0;
         ++m_arenaGeneration;
+    }
+
+    /// Doubles the memory for the data of the passes of the current frame (which nothing uses, right after it was
+    /// emptied), or more if a single allocation needs it
+    void GrowArena(NSUInteger needed) {
+        FrameSlot &slot = m_slots[m_currentSlot];
+        const NSUInteger size = std::max<NSUInteger>(std::min<NSUInteger>(slot.arena.length * 2, kMaxArenaSize), needed);
+        if (size <= slot.arena.length) {
+            return;
+        }
+        id<MTLBuffer> arena = [m_device newBufferWithLength:size options:kArenaOptions];
+        if (arena != nil) {
+            slot.arena = arena;
+        }
+    }
+
+    /// Makes sure the frame has a buffer of at least the given size for its image to be read back through
+    bool EnsureReadback(FrameSlot &slot, NSUInteger size) {
+        if (slot.readback == nil || slot.readback.length < size) {
+            slot.readback = [m_device newBufferWithLength:size options:MTLResourceStorageModeShared];
+        }
+        return slot.readback != nil;
     }
 
     NSUInteger Allocate(NSUInteger size) {
         constexpr NSUInteger kAlign = 256;
         size = (size + kAlign - 1) & ~(kAlign - 1);
-        if (m_arenaOffset + size > kArenaSize) {
+        if (m_arenaOffset + size > m_slots[m_currentSlot].arena.length) {
             DrainArena();
+            GrowArena(size);
         }
         const NSUInteger offset = m_arenaOffset;
         m_arenaOffset += size;
@@ -1786,6 +1901,40 @@ private:
         blob.texture = [m_slots[m_currentSlot].arena newTextureWithDescriptor:desc offset:blob.offset bytesPerRow:rowBytes];
     }
 
+    /// The buffers with an entry for every pixel of the VDP1 framebuffer, which the polygon drawing passes write what
+    /// they draw to and the mergers take it from (and clear)
+    struct PixelBuffers {
+        id<MTLBuffer> spriteOut = nil;
+        id<MTLBuffer> listHeads = nil;
+        id<MTLTexture> spriteOutTex = nil;
+        id<MTLTexture> listHeadsTex = nil;
+    };
+
+    bool CreatePixelBuffers(uint32 scale, PixelBuffers &buffers) {
+        const NSUInteger entries = VDP1PixelBufferEntries(scale);
+        buffers.spriteOut = [m_device newBufferWithLength:entries * sizeof(uint32) options:MTLResourceStorageModePrivate];
+        buffers.listHeads = [m_device newBufferWithLength:entries * sizeof(uint32) options:MTLResourceStorageModePrivate];
+        if (buffers.spriteOut == nil || buffers.listHeads == nil) {
+            return false;
+        }
+        // Shaders access the pixel buffers as texel buffers (and atomically, through the buffers themselves)
+        buffers.spriteOutTex = CreateBufferTexture(buffers.spriteOut, entries);
+        buffers.listHeadsTex = CreateBufferTexture(buffers.listHeads, entries);
+        return buffers.spriteOutTex != nil && buffers.listHeadsTex != nil;
+    }
+
+    void ClearPixelBuffers(id<MTLBlitCommandEncoder> blit, const PixelBuffers &buffers) {
+        [blit fillBuffer:buffers.spriteOut range:NSMakeRange(0, buffers.spriteOut.length) value:0x00];
+        [blit fillBuffer:buffers.listHeads range:NSMakeRange(0, buffers.listHeads.length) value:0xFF];
+    }
+
+    void UsePixelBuffers(const PixelBuffers &buffers) {
+        m_spriteOutBuf = buffers.spriteOut;
+        m_listHeadsBuf = buffers.listHeads;
+        m_spriteOutTex = buffers.spriteOutTex;
+        m_listHeadsTex = buffers.listHeadsTex;
+    }
+
     /// Creates the view shaders see a buffer of 32-bit values as a texel buffer through
     id<MTLTexture> CreateBufferTexture(id<MTLBuffer> buffer, NSUInteger entries) {
         MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Uint
@@ -1808,10 +1957,27 @@ private:
         const NSUInteger offset = Allocate(size);
         id<MTLBuffer> arena = m_slots[m_currentSlot].arena;
         std::memcpy(static_cast<uint8 *>([arena contents]) + offset, data, size);
-        EndEncoder();
-        id<MTLBlitCommandEncoder> blit = [m_cmdBuf blitCommandEncoder];
-        [blit copyFromBuffer:arena sourceOffset:offset toBuffer:dst destinationOffset:dstOffset size:size];
-        [blit endEncoding];
+
+        // Uploads that follow one another go into the same encoder, as starting one costs far more than a small copy.
+        // One that writes over what an earlier one wrote gets a new encoder, so that they happen in order.
+        const void *buffer = (__bridge const void *)dst;
+        const NSUInteger dstEnd = dstOffset + size;
+        if (m_uploadEncoder == nil ||
+            std::any_of(m_uploadRanges.begin(), m_uploadRanges.end(), [&](const UploadRange &range) {
+                return range.buffer == buffer && range.start < dstEnd && dstOffset < range.end;
+            })) {
+            EndEncoder();
+            m_uploadEncoder = [m_cmdBuf blitCommandEncoder];
+            m_uploadRanges.clear();
+            ++m_logBlitEncoders;
+        }
+        m_uploadRanges.push_back({buffer, dstOffset, dstEnd});
+        ++m_logUploads;
+        [m_uploadEncoder copyFromBuffer:arena
+                           sourceOffset:offset
+                               toBuffer:dst
+                      destinationOffset:dstOffset
+                                   size:size];
     }
 
     void Bind(const Pipeline &pipeline, const Staged &staged) {

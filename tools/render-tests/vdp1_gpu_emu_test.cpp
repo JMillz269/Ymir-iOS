@@ -339,8 +339,11 @@ struct EmuGpu final : metal::Gpu {
     void Compose(const metal::ComposePassParams &) override {}
     void ComposeHR(const metal::LayerPassParams &, const metal::ComposePassParams &, uint32, uint32, uint32, uint32,
                    uint32) override {}
-    metal::FinishedFrame FinishFrame(uint32, uint32, uint32) override {
+    metal::FinishedFrame FinishFrame(uint32, uint32, uint32, bool) override {
         return {};
+    }
+    bool TakeFailure() override {
+        return false;
     }
     void SetDisplaySink(std::shared_ptr<MetalDisplaySink>) override {}
     void Vdp1DebugPixelBuffers(uint32 &, uint32 &, uint32 &, uint32 &) override {}
@@ -370,7 +373,7 @@ struct EmuGpu final : metal::Gpu {
         cur = hr ? fbramHR.data() : fbram.data();
     }
 
-    bool Vdp1EnableHR(std::string &) override {
+    bool Vdp1EnableHR(uint32, std::string &) override {
         return true;
     }
     void Vdp1DownloadHRFBRAM(void *dst, uint32 size) override {

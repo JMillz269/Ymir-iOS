@@ -108,6 +108,12 @@ public:
 
     /// @brief Notes a write to VDP1 VRAM. The write has been made to the VRAM in the VDP state already.
     void WriteVRAM(uint32 address, uint16 value, uint32 size) {
+        address &= kVDP1VRAMSize - 1;
+        // Writing what is there already changes nothing (games often write the same command table again)
+        if (size == 1 ? vramShadow[address] == static_cast<uint8>(value)
+                      : util::ReadBE<uint16>(&vramShadow[address & ~1u]) == value) {
+            return;
+        }
         // Submit spans if the target address is in use by a textured polygon in the current batch
         if (vramTexUsageTracker.IsInUse(address)) [[unlikely]] {
             VDP1SubmitSpans();
@@ -115,7 +121,6 @@ public:
         // The GPU gets its VRAM from the shadow copy, which is one write behind the one in the VDP state: the batch
         // above has to be drawn with the contents from before this write, so this write can only reach the shadow copy
         // after it.
-        address &= kVDP1VRAMSize - 1;
         if (size == 1) {
             vramShadow[address] = static_cast<uint8>(value);
         } else {
@@ -123,6 +128,11 @@ public:
         }
         vramDirty.Set(address >> kVRAMDirtyBitmapChunkSizeShift);
         ++m_vramChunkGen[address >> kEndCodeChunkShift];
+    }
+
+    /// @brief Has all of the VRAM sent to the GPU again.
+    void ResendVRAM() {
+        vramDirty.SetAll();
     }
 
     void WriteFB(uint32 address, uint32 size) {
@@ -363,7 +373,8 @@ private:
     uint32 m_hrRequested = 1;
     uint32 m_hrScale = 1;
     /// @brief Whether the GPU resources of the scaled up framebuffers exist (or creating them has failed).
-    bool m_hrCreated = false;
+    /// @brief The largest scale there are scaled up framebuffers for (0 = none).
+    uint32 m_hrCreatedScale = 0;
     bool m_hrFailed = false;
     /// @brief Whether the scaled up framebuffers are in line with the native ones.
     std::array<bool, 2> m_hrValid{};
@@ -463,10 +474,13 @@ private:
     /// @brief Takes the requested scale into use. Called when the framebuffers swap, when nothing is pending.
     void VDP1HRLatch() {
         uint32 scale = m_hrRequested;
-        if (scale > 1 && !m_hrCreated && !m_hrFailed) {
+        if (scale > 1 && scale > m_hrCreatedScale && !m_hrFailed) {
+            // (larger framebuffers don't take over what is in the ones there are)
+            HRInvalidate(0);
+            HRInvalidate(1);
             std::string error;
-            if (gpu.Vdp1EnableHR(error)) {
-                m_hrCreated = true;
+            if (gpu.Vdp1EnableHR(scale, error)) {
+                m_hrCreatedScale = scale;
             } else {
                 m_hrFailed = true;
                 metal::LogMessage("Internal resolution not available: %s", error.c_str());
@@ -777,11 +791,21 @@ private:
             return;
         }
 
-        size_t pos, count = 0;
-        for (pos = vramDirty.FindNext(count); pos < vramDirty.Size(); pos = vramDirty.FindNext(count, pos + count)) {
-            const uint32 vramOffset = static_cast<uint32>(pos << kVRAMDirtyBitmapChunkSizeShift);
-            const uint32 size = static_cast<uint32>(count << kVRAMDirtyBitmapChunkSizeShift);
+        // Chunks with only a few others between them go together (the ones between are sent as they are)
+        constexpr size_t kMaxGap = 4;
+        size_t count = 0;
+        size_t start = vramDirty.FindNext(count);
+        while (start < vramDirty.Size()) {
+            size_t end = start + count;
+            size_t next = vramDirty.FindNext(count, end);
+            while (next < vramDirty.Size() && next - end <= kMaxGap) {
+                end = next + count;
+                next = vramDirty.FindNext(count, end);
+            }
+            const uint32 vramOffset = static_cast<uint32>(start << kVRAMDirtyBitmapChunkSizeShift);
+            const uint32 size = static_cast<uint32>((end - start) << kVRAMDirtyBitmapChunkSizeShift);
             gpu.Vdp1UploadVRAM(vramOffset, &vramShadow[vramOffset], size);
+            start = next;
         }
         vramDirty.ClearAll();
     }
