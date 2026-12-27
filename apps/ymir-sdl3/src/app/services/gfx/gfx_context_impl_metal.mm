@@ -36,12 +36,13 @@ CMRC_DECLARE(ymir_sdl3_shaders);
 
 #include <algorithm>
 #include <array>
-#include <cstring>
-#include <optional>
+#include <atomic>
 #include <cmath>
+#include <cstring>
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 using namespace ymir::gpu;
 
@@ -208,9 +209,9 @@ static MTLVertexDescriptor *CreateQuadVertexDescriptor() {
 class MetalDisplayFrames final : public ymir::vdp::MetalDisplaySink {
 public:
     static constexpr uint32 kCount = 3;
-    // Large enough for the largest image: 704x512, or 352x256 at the highest internal resolution (4x)
-    static constexpr uint32 kWidth = 352 * 4;
-    static constexpr uint32 kHeight = 256 * 4;
+    // The largest image: 704x512, or 352x256 at the highest internal resolution (4x)
+    static constexpr uint32 kMaxWidth = 352 * 4;
+    static constexpr uint32 kMaxHeight = 256 * 4;
 
     explicit MetalDisplayFrames(id<MTLDevice> device)
         : m_device(device) {
@@ -229,24 +230,30 @@ public:
     };
 
     bool AcquireTarget(uint32 width, uint32 height, uint32 scale, Target &target) override {
-        if (m_readyEvent == nil || m_releaseEvent == nil || width * scale > kWidth || height * scale > kHeight) {
+        if (m_readyEvent == nil || m_releaseEvent == nil || width * scale > kMaxWidth ||
+            height * scale > kMaxHeight) {
             return false;
         }
         std::lock_guard lock{m_mutex};
         const uint64 number = m_nextNumber;
         Slot &slot = m_slots[number % kCount];
-        if (slot.texture == nil) {
+        // (large enough for every resolution at the internal resolution in use; a texture that is too small is replaced,
+        // and lives on until the GPU is done with it)
+        const uint32 textureWidth = std::max(704u, 352u * scale);
+        const uint32 textureHeight = std::max(512u, 256u * scale);
+        if (slot.texture == nil || slot.texture.width < textureWidth || slot.texture.height < textureHeight) {
             MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                            width:kWidth
-                                                                                           height:kHeight
+                                                                                            width:textureWidth
+                                                                                           height:textureHeight
                                                                                         mipmapped:NO];
             desc.usage = MTLTextureUsageShaderRead;
             desc.storageMode = MTLStorageModePrivate;
-            slot.texture = [m_device newTextureWithDescriptor:desc];
-            if (slot.texture == nil) {
+            id<MTLTexture> texture = [m_device newTextureWithDescriptor:desc];
+            if (texture == nil) {
                 return false;
             }
-            slot.texture.label = @"[Ymir] Metal VDP renderer image";
+            texture.label = @"[Ymir] Metal VDP renderer image";
+            slot.texture = texture;
         }
         ++m_nextNumber;
 
@@ -270,6 +277,11 @@ public:
     void TargetSubmitted(uint64 readyValue) override {
         std::lock_guard lock{m_mutex};
         m_submitted = std::max(m_submitted, readyValue);
+    }
+
+    bool HasImage(uint64 readyValue) override {
+        std::lock_guard lock{m_mutex};
+        return m_submitted == readyValue;
     }
 
     /// Gets the latest image handed over, if any, and notes that the display draws it. The caller waits for the ready
@@ -417,6 +429,33 @@ struct MetalGraphicsContext::Impl {
         *expected = ticks / refresh;
         return (ticks - 0.5) / refresh;
     }
+
+    // -- The scaled image --
+
+    /// The image of the Metal VDP renderer last drawn into a texture, and how. Drawing it again in the same way would
+    /// leave the texture as it is, so it's skipped: when the game doesn't draw a new picture for a frame, and while the
+    /// game is paused.
+    struct ScaledImage {
+        uint64 number = 0; ///< number of the image; 0 if there is none
+        TextureID dst = kInvalidTextureID;
+        FRect srcRect{}, dstRect{};
+        PostProcessParams postProcess{};
+        UpscaleMode upscaleMode = UpscaleMode::Off;
+
+        bool operator==(const ScaledImage &other) const {
+            const auto sameRect = [](const FRect &a, const FRect &b) {
+                return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+            };
+            return number == other.number && dst == other.dst && sameRect(srcRect, other.srcRect) &&
+                   sameRect(dstRect, other.dstRect) && postProcess.sharpness == other.postProcess.sharpness &&
+                   postProcess.scanlines == other.postProcess.scanlines && postProcess.mask == other.postProcess.mask &&
+                   postProcess.sharpPixels == other.postProcess.sharpPixels && upscaleMode == other.upscaleMode;
+        }
+    };
+    ScaledImage scaledImage;
+    /// Set when the GPU fails to run a frame, so that what it should have drawn isn't there (shared with the completion
+    /// handlers of the command buffers)
+    std::shared_ptr<std::atomic<bool>> frameFailed = std::make_shared<std::atomic<bool>>(false);
 
     // -- Post processing filters --
 
@@ -658,8 +697,9 @@ struct MetalGraphicsContext::Impl {
     struct TextureInstance {
         Texture2DSpec spec;
         id<MTLTexture> resource = nil;
+        /// Buffers the contents are uploaded through, one per frame to enable parallel updates. They are made when they
+        /// are first used: most textures are only drawn to, or updated once.
         std::array<id<MTLBuffer>, kFrameCount> stagingBuffers{};
-        std::array<void *, kFrameCount> stagingBuffersData{};
 
         size_t rowPitch = 0;
         size_t uploadBufferSize = 0;
@@ -904,7 +944,6 @@ struct MetalGraphicsContext::Impl {
                 tex.resource = nil;
                 for (size_t i = 0; i < kFrameCount; ++i) {
                     tex.stagingBuffers[i] = nil;
-                    tex.stagingBuffersData[i] = nullptr;
                 }
             }
             textures.clear();
@@ -1105,7 +1144,11 @@ struct MetalGraphicsContext::Impl {
                 }
 
                 dispatch_semaphore_t sem = frameSemaphore;
-                [cmdListFrame addCompletedHandler:^(id<MTLCommandBuffer>) {
+                std::shared_ptr<std::atomic<bool>> failed = frameFailed;
+                [cmdListFrame addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
+                  if (buffer.status == MTLCommandBufferStatusError) {
+                      failed->store(true, std::memory_order_release);
+                  }
                   dispatch_semaphore_signal(sem);
                 }];
 
@@ -1173,23 +1216,6 @@ struct MetalGraphicsContext::Impl {
             const size_t bytesPerPixel = PixelFormatUnitSize(textureSpec.format);
             instance.rowPitch = textureSpec.width * bytesPerPixel;
             instance.uploadBufferSize = instance.rowPitch * textureSpec.height;
-
-            // Staging buffers are used for asynchronous GPU texture uploads via the blit encoder.
-            // We store one buffer per frame to enable parallel updates.
-            if (instance.uploadBufferSize > 0) {
-                for (size_t i = 0; i < kFrameCount; ++i) {
-                    instance.stagingBuffers[i] = [device newBufferWithLength:instance.uploadBufferSize
-                                                                     options:MTLResourceStorageModeShared];
-                    if (instance.stagingBuffers[i] == nil) {
-                        return util::ErrorMessage{"Failed to create Metal staging buffer"};
-                    }
-                    if (!textureSpec.name.empty()) {
-                        instance.stagingBuffers[i].label = [NSString
-                            stringWithUTF8String:fmt::format("{} staging buffer #{}", textureSpec.name, i).c_str()];
-                    }
-                    instance.stagingBuffersData[i] = [instance.stagingBuffers[i] contents];
-                }
-            }
         }
 
         return instance;
@@ -1217,6 +1243,9 @@ struct MetalGraphicsContext::Impl {
         // replace it
         SubmitTextureForDeletion(texture);
         texture = createResult.Value();
+        if (scaledImage.dst == textureID) {
+            scaledImage = {};
+        }
         return {};
     }
 
@@ -1227,6 +1256,9 @@ struct MetalGraphicsContext::Impl {
         }
         SubmitTextureForDeletion(it->second);
         textures.erase(it);
+        if (scaledImage.dst == textureID) {
+            scaledImage = {};
+        }
     }
 
     bool IsTextureValid(TextureID textureID) const {
@@ -1254,14 +1286,24 @@ struct MetalGraphicsContext::Impl {
         }
         TextureInstance &texture = it->second;
 
-        void *stagingBufferData = texture.stagingBuffersData[frameIndex];
         id<MTLBuffer> stagingBuffer = texture.stagingBuffers[frameIndex];
-        if (stagingBufferData == nullptr || stagingBuffer == nil) {
-            return util::ErrorMessage{"Invalid staging buffer pointer"};
+        if (stagingBuffer == nil) {
+            stagingBuffer = [device newBufferWithLength:texture.uploadBufferSize options:MTLResourceStorageModeShared];
+            if (stagingBuffer == nil) {
+                return util::ErrorMessage{"Failed to create Metal staging buffer"};
+            }
+            stagingBuffer.label = @"[Ymir-GCtx] Staging buffer";
+            if (texture.spec.access == TextureAccess::Streaming) {
+                texture.stagingBuffers[frameIndex] = stagingBuffer;
+            }
+            // (the buffers of the other textures go away when the GPU has copied them)
+        }
+        if (scaledImage.dst == textureID) {
+            scaledImage = {};
         }
 
         // Copy data to staging buffer
-        fnUpdate(stagingBufferData, texture.rowPitch);
+        fnUpdate([stagingBuffer contents], texture.rowPitch);
 
         // Copy buffer to texture
         @autoreleasepool {
@@ -1351,6 +1393,20 @@ struct MetalGraphicsContext::Impl {
         if (srcTexture == nullptr) {
             return util::ErrorMessage{"Invalid source texture"};
         }
+
+        // Leave the texture alone if it has this very image already (the temporal upscaler works on every frame it gets)
+        ScaledImage image{};
+        if (displayFrameDrawn != 0 && upscaleMode != UpscaleMode::Temporal &&
+            std::find(displayFrameIDs.begin(), displayFrameIDs.end(), src) != displayFrameIDs.end()) {
+            image = {displayFrameDrawn, dst, srcRect, dstRect, postProcess, upscaleMode};
+        }
+        if (frameFailed->exchange(false, std::memory_order_acquire)) {
+            scaledImage = {};
+        }
+        if (image.number != 0 && image == scaledImage) {
+            return {};
+        }
+        scaledImage = image;
 
         if (renderEncoderFrame != nil) {
             [renderEncoderFrame endEncoding];
@@ -1530,8 +1586,8 @@ struct MetalGraphicsContext::Impl {
             }
             TextureInstance instance{};
             instance.spec = {
-                .width = MetalDisplayFrames::kWidth,
-                .height = MetalDisplayFrames::kHeight,
+                .width = static_cast<uint32>(frame.texture.width),
+                .height = static_cast<uint32>(frame.texture.height),
                 .format = PixelFormat::R8G8B8A8_UNORM,
                 .access = TextureAccess::Static,
                 .filterMode = TextureFilterMode::Nearest,

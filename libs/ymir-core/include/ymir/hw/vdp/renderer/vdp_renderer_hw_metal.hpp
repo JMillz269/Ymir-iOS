@@ -49,6 +49,10 @@ public:
     /// @brief Notes that the commands copying the image (and signaling `readyValue`) have been committed, so the image
     /// can be displayed.
     virtual void TargetSubmitted(uint64 readyValue) = 0;
+
+    /// @brief Whether the image of the given ready value is the one being offered to the display. If so, an image that
+    /// is the same doesn't have to be handed over again.
+    virtual bool HasImage(uint64 readyValue) = 0;
 };
 
 class MetalVDPRenderer final : public SoftwareVDPRenderer {

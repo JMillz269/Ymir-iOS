@@ -93,6 +93,17 @@ Transparent Meshes the mesh layer is drawn at the internal resolution too, and S
 can't be created the
 setting is turned off again and the software renderer is used.
 
+Lines that come out the same are not drawn again. The layers and the composed image stay on the GPU, and the renderer
+keeps a hash of everything each line was made from (registers, color RAM, the contents of the VDP2 VRAM and of the shown
+VDP1 framebuffer); the lines at the start and the end of a pass whose hash is the same as last time are left out of it.
+Games that draw at 30 or 20 frames per second need nothing composed for the frames in between if they leave VDP2 alone
+in them, and a picture that stands still costs next to nothing. If nothing was composed in a frame, the display keeps the
+image it has, and its scaling (MetalFX, filters) isn't done again either, except for MetalFX Temporal, which works on every
+frame. Interlaced modes always draw everything.
+Writes to VRAM and color RAM that don't change anything are ignored.
+
+The buffers and textures of the internal resolution are made for the scale in use, and replaced when it's raised.
+
 When the CPU reads the VDP1 framebuffer, the copy on the GPU is downloaded only if something drew into it since the last
 download: the CPU's own writes reach both copies alike, so a game that reads, writes and reads again waits for the GPU
 once.
@@ -106,6 +117,8 @@ waiting for frames to reach the screen was tried first and let a ProMotion displ
 emulation then runs 0.3% fast and the sound is played back that much faster through the audio stream's frequency ratio,
 nudged to keep the sound buffer half full. Either way the minimum time each frame stays on the screen is rounded to
 whole refreshes of the display, minus half a refresh, so a ProMotion display never holds a frame for an extra refresh.
+The main thread waits for the time of the next frame, and for the emulator to finish it, asleep in its run loop: touches
+wake it up and reach the controls at once, and it doesn't use the processor in between.
 Every 600 frames the log also notes when frames actually reached the screen (`display: ...`): how many stayed up longer
 than meant or were never shown.
 
@@ -156,6 +169,11 @@ Creating a folder named `metal-vdp-profile` in the Documents folder makes the lo
 many milliseconds per frame the GPU spent on each kind of pass (VDP1 drawing and merging, at the normal and the scaled up
 size, erasing and writes, the VDP2 layers and composition, and the passes of the internal resolution). That runs the
 passes in separate encoders, so it is a little slower; delete the folder for normal play.
+
+Creating a folder named `metal-vdp-no-reuse` in the Documents folder has every line drawn in every frame (see above), for
+finding out whether something wrong in the picture comes from lines that should have been drawn again. The log counts the
+lines and images that were used again (`last 300 frames: of ... lines, ...`).
+`tools/render-tests/vdp2_reuse_test.cpp` compares the renderer with and without it on a desktop machine.
 
 The log is kept in two files, `metal-vdp-log.txt` and `metal-vdp-log-previous.txt` (the 4000 lines before it), so it stays small however long the game is played.
 

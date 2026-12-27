@@ -1166,7 +1166,8 @@ public:
         EndEncoder();
         ymir::vdp::MetalDisplaySink::Target target{};
         // (the display has the image already if it's the one it got last)
-        const bool sinkHasImage = sameImage && m_displaySink != nullptr && m_sinkHasLastImage;
+        const bool sinkHasImage = sameImage && m_displaySink != nullptr && m_sinkImage != 0 &&
+                                  m_displaySink->HasImage(m_sinkImage);
         const bool toSink = !sinkHasImage && m_displaySink != nullptr && width > 0 && height > 0 &&
                             m_displaySink->AcquireTarget(width, height, scale, target) && target.texture != nullptr;
         if (sinkHasImage) {
@@ -1271,12 +1272,14 @@ public:
         m_cmdBuf = nil;
 
         FinishedFrame result{};
-        m_sinkHasLastImage = toSink || sinkHasImage;
-        if (m_sinkHasLastImage) {
+        if (toSink) {
+            m_displaySink->TargetSubmitted(target.readyValue);
+            m_sinkImage = target.readyValue;
+        } else if (!sinkHasImage) {
+            m_sinkImage = 0;
+        }
+        if (toSink || sinkHasImage) {
             // (the display waits for the copy on the GPU; nothing to wait for here)
-            if (toSink) {
-                m_displaySink->TargetSubmitted(target.readyValue);
-            }
             result.displayed = true;
             result.width = width;
             result.height = height;
@@ -1310,15 +1313,15 @@ public:
         m_displaySink = std::move(sink);
         // (a frame read back before has nothing to do with the next one read back)
         m_hasPrevious = false;
-        m_sinkHasLastImage = false;
+        m_sinkImage = 0;
         LogMessage("finished images %s", m_displaySink ? "go straight to the display" : "are read back to the CPU");
     }
 
 private:
     std::shared_ptr<ymir::vdp::MetalDisplaySink> m_displaySink;
 
-    /// Whether the display sink has the image of the last frame
-    bool m_sinkHasLastImage = false;
+    /// The ready value of the last image, if the display sink took it; otherwise 0
+    uint64 m_sinkImage = 0;
 
     static constexpr MTLResourceOptions kArenaOptions =
         MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined;

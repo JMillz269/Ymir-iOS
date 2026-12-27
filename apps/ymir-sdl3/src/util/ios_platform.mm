@@ -12,7 +12,36 @@
 #include <string>
 #include <vector>
 
+// Part of the Objective-C runtime's interface for compilers (what @autoreleasepool turns into)
+extern "C" void *objc_autoreleasePoolPush(void);
+extern "C" void objc_autoreleasePoolPop(void *pool);
+
 namespace {
+
+/// A run loop source that does nothing but end CFRunLoopRunInMode, which returns once a source has been handled
+CFRunLoopSourceRef WakeSource() {
+    static CFRunLoopSourceRef source = [] {
+        CFRunLoopSourceContext context{};
+        context.perform = [](void *) {};
+        CFRunLoopSourceRef created = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context);
+        CFRunLoopAddSource(CFRunLoopGetMain(), created, kCFRunLoopDefaultMode);
+        return created;
+    }();
+    return source;
+}
+
+/// A timer that signals the source (handling a timer doesn't make CFRunLoopRunInMode return)
+CFRunLoopTimerRef WakeTimer() {
+    static CFRunLoopTimerRef timer = [] {
+        constexpr CFTimeInterval kFarAway = 1.0e9;
+        CFRunLoopTimerRef created = CFRunLoopTimerCreate(
+            kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + kFarAway, kFarAway, 0, 0,
+            [](CFRunLoopTimerRef, void *) { CFRunLoopSourceSignal(WakeSource()); }, nullptr);
+        CFRunLoopAddTimer(CFRunLoopGetMain(), created, kCFRunLoopDefaultMode);
+        return created;
+    }();
+    return timer;
+}
 
 // Invoked once the picker finishes. Paths are UTF-8, the list passed to the SDL callback is NULL-terminated.
 using PickerCompletion = void (^)(NSArray<NSURL *> *urls);
@@ -167,6 +196,31 @@ void ToggleGameMenu() {
 
 void PumpNativeUI(double seconds) {
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false);
+}
+
+void WaitInRunLoop(std::chrono::steady_clock::time_point until) {
+    const double left = std::chrono::duration<double>(until - std::chrono::steady_clock::now()).count();
+    if (left <= 0.0) {
+        return;
+    }
+    (void)WakeSource();
+    // The time limit of CFRunLoopRunInMode is kept by a timer that is made for every call and wakes up another thread
+    // when it's over, which costs more than the wait saves. A timer of the run loop that stays around costs nothing.
+    // (a time limit this far away has no timer made for it)
+    CFRunLoopTimerSetNextFireDate(WakeTimer(), CFAbsoluteTimeGetCurrent() + left);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0e10, true);
+}
+
+void WakeMainRunLoop() {
+    CFRunLoopSourceSignal(WakeSource());
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+}
+
+AutoreleasePool::AutoreleasePool()
+    : m_pool(objc_autoreleasePoolPush()) {}
+
+AutoreleasePool::~AutoreleasePool() {
+    objc_autoreleasePoolPop(m_pool);
 }
 
 bool IsNativeUIVisible() {

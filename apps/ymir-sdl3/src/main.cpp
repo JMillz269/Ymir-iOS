@@ -20,7 +20,7 @@
 #include <memory>
 
 int main(int argc, char **argv) {
-#if defined(_WIN32)
+#if defined(_WIN32) || YMIR_PLATFORM_IOS
     // NOTE: Setting the main thread name on Linux and macOS replaces the process name displayed on tools like `top`.
     util::SetCurrentThreadName("Main thread");
 #endif

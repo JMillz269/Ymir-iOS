@@ -1015,6 +1015,8 @@ void App::RunEmulator() {
         return;
     }
     const gfx::GUITextureHandle dispTexture = dispTextureResult.Value();
+    uint32 dispTextureWidth = vdp::kMaxResH * screen.fbScale;
+    uint32 dispTextureHeight = vdp::kMaxResV * screen.fbScale;
 
     auto renderDispTexture = [&](double targetWidth, double targetHeight) {
         auto &videoSettings = settings.video;
@@ -1034,12 +1036,20 @@ void App::RunEmulator() {
         assert(m_graphicsService.IsTextureHandleValid(dispTexture));
         assert(m_graphicsService.IsTextureHandleValid(swFbTexture));
 
-        // Recreate render target texture if scale changed
-        if (scale != screen.fbScale) {
-            screen.fbScale = scale;
-            auto result = m_graphicsService.ResizeTexture(dispTexture, vdp::kMaxResH * screen.fbScale,
-                                                          vdp::kMaxResV * screen.fbScale);
-            if (!result) {
+        // Recreate render target texture if scale changed, or if the resolution went between normal and high. It is only
+        // as large as the resolutions of either kind need: with room for high resolution frames at the scale of normal
+        // ones it would take four times the memory (50 MB on a phone).
+        screen.fbScale = scale;
+        const uint32 textureWidth =
+            (screen.width <= vdp::kMaxNormalResH ? vdp::kMaxNormalResH : vdp::kMaxResH) * screen.fbScale;
+        const uint32 textureHeight =
+            (screen.height <= vdp::kMaxNormalResV ? vdp::kMaxNormalResV : vdp::kMaxResV) * screen.fbScale;
+        if (textureWidth != dispTextureWidth || textureHeight != dispTextureHeight) {
+            auto result = m_graphicsService.ResizeTexture(dispTexture, textureWidth, textureHeight);
+            if (result) {
+                dispTextureWidth = textureWidth;
+                dispTextureHeight = textureHeight;
+            } else {
                 devlog::warn<grp::base>("Failed to resize framebuffer texture: {}", result.Error().message);
             }
         }
@@ -1254,6 +1264,9 @@ void App::RunEmulator() {
                     screen.updated = true;
                     if (screen.videoSync) {
                         screen.frameReadyEvent.Set();
+#if YMIR_PLATFORM_IOS
+                        util::ios::WakeMainRunLoop(); // (the GUI thread waits for the event there)
+#endif
                     }
                 }
             },
@@ -1591,9 +1604,9 @@ void App::RunEmulator() {
 #if YMIR_PLATFORM_IOS
     // On-screen control pad, driven by touch events. Hidden while a hardware gamepad is connected.
     input::TouchControls touchControls{m_context.inputContext};
-    // Finger events are handled the moment they are pumped in from UIKit, not when the GUI loop gets to them: the loop
-    // also pumps while it waits for the emulator and for the frame's time, so a touch reaches the pad within about a
-    // millisecond instead of up to a whole frame (or more on a heavy frame) later
+    // Finger events are handled the moment they come in from UIKit, not when the GUI loop gets to them: the loop waits
+    // for the emulator and for the frame's time in the run loop, which wakes up for them, so a touch reaches the pad at
+    // once instead of up to a whole frame (or more on a heavy frame) later
     SDL_AddEventWatch(TouchEventWatch, &touchControls);
     struct TouchWatchGuard {
         input::TouchControls *controls;
@@ -1802,6 +1815,9 @@ void App::RunEmulator() {
     auto prevTime = clk::now();
 
     while (true) {
+#if YMIR_PLATFORM_IOS
+        util::ios::AutoreleasePool autoreleasePool{};
+#endif
         bool fitWindowToScreenNow = false;
         bool forceScreenScale = false;
         int forcedScreenScale = 1;
@@ -1949,6 +1965,17 @@ void App::RunEmulator() {
             // its refresh rate, which slowed frames down further, down to 13-19 fps; the timer runs at the display's
             // rate instead, which the frame duration rounding keeps in step with the refreshes)
             if (screen.videoSync) {
+#if YMIR_PLATFORM_IOS
+                // Sleep until the next frame presentation time in the run loop, taking touches the moment they come: they
+                // reach the controls through the event watch. The display evens out the few microseconds the wake-up may
+                // be late (frames have a minimum time on the screen), so there is no busy wait for the exact time, which
+                // would keep a performance core at full speed for a millisecond of every frame.
+                // Failsafe: Don't wait for longer than two frame intervals
+                const auto wakeTime = std::min(screen.nextFrameTarget, clk::now() + frameInterval * 2);
+                while (clk::now() < wakeTime) {
+                    util::ios::WaitInRunLoop(wakeTime);
+                }
+#else
                 // Sleep until 1ms before the next frame presentation time, then spin wait for the deadline
                 bool skipDelay = false;
                 auto now = clk::now();
@@ -1959,25 +1986,13 @@ void App::RunEmulator() {
                         sleepTime = frameInterval * 2;
                         skipDelay = true;
                     }
-#if YMIR_PLATFORM_IOS
-                    // Keep taking touches while waiting: they reach the controls through the event watch
-                    const auto wakeTime = clk::now() + sleepTime;
-                    while (true) {
-                        SDL_PumpEvents();
-                        const auto left = wakeTime - clk::now();
-                        if (left <= decltype(left)::zero()) {
-                            break;
-                        }
-                        std::this_thread::sleep_for(std::min<std::chrono::nanoseconds>(left, 1ms));
-                    }
-#else
                     std::this_thread::sleep_for(sleepTime);
-#endif
                 }
                 if (!skipDelay) {
                     while (clk::now() < screen.nextFrameTarget) {
                     }
                 }
+#endif
             }
 
             // Update next frame target
@@ -2554,9 +2569,11 @@ void App::RunEmulator() {
         if (screen.videoSync && screen.expectFrame && !m_context.paused) {
             const auto perfWaitStart = ymir::perf::Clock::now();
 #if YMIR_PLATFORM_IOS
-            // Keep taking touches while the emulator finishes the frame (with Frame Delay, most of the frame is spent here)
-            while (!screen.frameReadyEvent.WaitFor(1ms)) {
-                SDL_PumpEvents();
+            // Keep taking touches while the emulator finishes the frame (with Frame Delay, most of the frame is spent
+            // here). The emulator wakes up the run loop once the frame is ready; the time is only a safeguard, for the
+            // places that signal the event without doing that.
+            while (!screen.frameReadyEvent.WaitFor(0ms)) {
+                util::ios::WaitInRunLoop(clk::now() + 5ms);
             }
 #else
             screen.frameReadyEvent.Wait();
@@ -2589,6 +2606,7 @@ void App::RunEmulator() {
 
         // Calculate performance and update title bar
         {
+#if !YMIR_PLATFORM_IOS // (there is no title bar on iOS)
             fmt::memory_buffer buf{};
             auto bufWriter = std::back_inserter(buf);
             fmt::format_to(bufWriter, "Ymir " Ymir_VERSION);
@@ -2652,6 +2670,7 @@ void App::RunEmulator() {
 
             std::string title = fmt::to_string(buf);
             SDL_SetWindowTitle(screen.window, title.c_str());
+#endif
 
             if (now - t >= 1s) {
                 screen.lastVDP2Frames = screen.VDP2Frames;
@@ -3446,9 +3465,11 @@ void App::RunEmulator() {
                     const auto br = ImVec2(pos.x + avail.x, pos.y + avail.y);
                     const auto bl = ImVec2(pos.x, pos.y + avail.y);
                     const auto uv1 = ImVec2(0, 0);
-                    const auto uv2 = ImVec2((float)screen.width / vdp::kMaxResH, 0);
-                    const auto uv3 = ImVec2((float)screen.width / vdp::kMaxResH, (float)screen.height / vdp::kMaxResV);
-                    const auto uv4 = ImVec2(0, (float)screen.height / vdp::kMaxResV);
+                    const float uvRight = (float)(screen.width * screen.fbScale) / dispTextureWidth;
+                    const float uvBottom = (float)(screen.height * screen.fbScale) / dispTextureHeight;
+                    const auto uv2 = ImVec2(uvRight, 0);
+                    const auto uv3 = ImVec2(uvRight, uvBottom);
+                    const auto uv4 = ImVec2(0, uvBottom);
 
                     screen.scale =
                         std::min((double)avail.x / (double)screen.width, (double)avail.y / (double)screen.height);
@@ -4091,6 +4112,9 @@ void App::EmulatorThread() {
     std::array<EmuEvent, 64> evts{};
 
     while (true) {
+#if YMIR_PLATFORM_IOS
+        util::ios::AutoreleasePool autoreleasePool{};
+#endif
         const bool paused = m_context.paused;
         StepAction stepAction = paused ? StepAction::Noop : StepAction::RunFrame;
 
@@ -4130,6 +4154,9 @@ void App::EmulatorThread() {
                 if (m_context.screen.videoSync) {
                     // Avoid locking the GUI thread
                     m_context.screen.frameReadyEvent.Set();
+#if YMIR_PLATFORM_IOS
+                    util::ios::WakeMainRunLoop();
+#endif
                 }
                 break;
             }
