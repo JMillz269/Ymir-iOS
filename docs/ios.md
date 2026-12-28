@@ -42,6 +42,7 @@ An on-screen Saturn control pad is drawn over the game: D-pad, A/B/C, X/Y/Z, L/R
 - **Customize Layout…** (in the in-game menu, or Settings > Controls) lets you drag every control anywhere, drag and resize the game screen itself, tap one to resize it (A, B, C, X, Y and Z are one group, which is moved and resized as a whole and has a slider for the distance between the buttons), snap controls to a grid, change the size of all controls and their opacity, or reset. Portrait and landscape have separate layouts, saved in `state/touch_layout.cfg`.
 - **Settings > Controls > On-Screen Controls** turns the overlay off.
 - **Settings > Controls > Haptic Feedback** sets how strong the tap felt with every press is, or turns it off. Going from one D-pad direction to another is a lighter tap. iOS plays none while System Haptics is off (iOS Settings > Sounds & Haptics).
+- **Settings > About, License & Credits** has the license, the people behind Ymir, and the projects whose code is in the app with the texts of their licenses. They come from `apps/ymir-sdl3/res/ios/credits`: when a library or code from another project is added, add it to `credits.json` there (and the text of its license, see `CMakeLists.txt`).
 - The overlay hides itself while a hardware controller is connected. MFi, Xbox, PlayStation and other controllers supported by iOS work through SDL's gamepad support and use the same default binds as on desktop.
 
 ## Internal resolution

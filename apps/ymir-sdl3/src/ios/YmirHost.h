@@ -46,6 +46,9 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)quitGame NS_SWIFT_NAME(quitGame());
 + (void)takeScreenshot NS_SWIFT_NAME(takeScreenshot());
 
+/// The text of one of the files with the license and the credits (see res/ios/credits), or nil if there is no such file.
++ (nullable NSString *)creditsFile:(NSString *)name NS_SWIFT_NAME(creditsFile(_:));
+
 /// Whether this build can convert disc images to CHD files.
 @property(class, nonatomic, readonly) BOOL chdConversionAvailable;
 

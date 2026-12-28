@@ -1,0 +1,481 @@
+{
+  "people": [
+    {
+      "name": "StrikerX3",
+      "about": "Creator and lead developer of Ymir",
+      "url": "https://github.com/StrikerX3"
+    },
+    {
+      "name": "JMillz269",
+      "about": "iOS version",
+      "url": "https://github.com/JMillz269"
+    },
+    {
+      "name": "Claude",
+      "about": "Anthropic's AI, used to write the iOS version",
+      "url": "https://claude.ai"
+    }
+  ],
+  "moreContributors": [
+    "aitorciki",
+    "dani",
+    "Eric Warmenhoven"
+  ],
+  "adapted": [
+    {
+      "name": "MeloCafe",
+      "by": "stossy11 and contributors, based on Cemu by the Cemu contributors",
+      "about": "Getting memory for the recompiler from a JIT enabler, and telling whether the device has TXM.",
+      "license": "MPL-2.0",
+      "url": "https://github.com/stossy11/MeloCafe",
+      "text": "MPL-2.0.txt"
+    },
+    {
+      "name": "Flycast for iOS",
+      "by": "JMillz269 and the Flycast contributors",
+      "about": "The first version of the code above, which was ported from there.",
+      "license": "GPL-2.0-or-later",
+      "url": "https://github.com/JMillz269/flycast-ios",
+      "text": "GPL-2.0.txt"
+    },
+    {
+      "name": "StosDebug",
+      "by": "Stossy11 and JMillz269",
+      "about": "Telling whether the device has TXM from its model.",
+      "url": "https://github.com/JMillz269/StosDebug"
+    },
+    {
+      "name": "Mednafen",
+      "by": "the Mednafen Team",
+      "about": "The game database started out as the one of Mednafen's Saturn module.",
+      "license": "GPL-2.0-or-later",
+      "url": "https://mednafen.github.io",
+      "text": "GPL-2.0.txt"
+    },
+    {
+      "name": "Yabause",
+      "by": "Guillaume Duhamel, Theo Berkau and the Yabause contributors",
+      "about": "Timings of the communication between the CD block and the CD drive.",
+      "license": "GPL-2.0-or-later",
+      "url": "https://github.com/Yabause/yabause",
+      "text": "GPL-2.0.txt"
+    },
+    {
+      "name": "Save Game Extractor",
+      "by": "slinga-homebrew",
+      "about": "The header of exported save files.",
+      "license": "GPL-3.0",
+      "url": "https://github.com/slinga-homebrew/Save-Game-Extractor",
+      "text": "GPL-3.0.txt"
+    },
+    {
+      "name": "cppcoro",
+      "by": "Lewis Baker",
+      "about": "The events that threads wait for.",
+      "license": "MIT",
+      "url": "https://github.com/lewissbaker/cppcoro",
+      "text": "cppcoro.txt"
+    }
+  ],
+  "libraries": [
+    {
+      "name": "cereal",
+      "by": "Randolph Voorhies and Shane Grant",
+      "about": "Save states",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/USCiLab/cereal",
+      "text": "cereal.txt"
+    },
+    {
+      "name": "CMakeRC",
+      "by": "vector-of-bool",
+      "about": "Files embedded into the app",
+      "license": "MIT",
+      "url": "https://github.com/vector-of-bool/cmrc",
+      "text": "cmakerc.txt"
+    },
+    {
+      "name": "ConcurrentQueue",
+      "by": "Cameron Desrochers",
+      "about": "Queues between threads",
+      "license": "BSD-2-Clause",
+      "url": "https://github.com/cameron314/concurrentqueue",
+      "text": "concurrentqueue.txt"
+    },
+    {
+      "name": "curl",
+      "by": "Daniel Stenberg and contributors",
+      "about": "Downloads",
+      "license": "curl",
+      "url": "https://curl.se",
+      "text": "curl.txt"
+    },
+    {
+      "name": "cxxopts",
+      "by": "Jarryd Beck",
+      "about": "Command line options",
+      "license": "MIT",
+      "url": "https://github.com/jarro2783/cxxopts",
+      "text": "cxxopts.txt"
+    },
+    {
+      "name": "date",
+      "by": "Howard Hinnant and contributors",
+      "about": "Dates and time zones",
+      "license": "MIT",
+      "url": "https://github.com/HowardHinnant/date",
+      "text": "date.txt"
+    },
+    {
+      "name": "Dear ImGui",
+      "by": "Omar Cornut",
+      "about": "Drawing on top of the game",
+      "license": "MIT",
+      "url": "https://github.com/ocornut/imgui",
+      "text": "imgui.txt"
+    },
+    {
+      "name": "discord-rpc",
+      "by": "Discord",
+      "about": "Discord status",
+      "license": "MIT",
+      "url": "https://github.com/discord/discord-rpc",
+      "text": "discord-rpc.txt"
+    },
+    {
+      "name": "dr_libs",
+      "by": "David Reid",
+      "about": "MP3 files",
+      "license": "MIT-0 or public domain",
+      "url": "https://github.com/mackron/dr_libs",
+      "text": "dr_libs.txt"
+    },
+    {
+      "name": "{fmt}",
+      "by": "Victor Zverovich and contributors",
+      "about": "Text formatting",
+      "license": "MIT",
+      "url": "https://fmt.dev",
+      "text": "fmt.txt"
+    },
+    {
+      "name": "HIDAPI",
+      "by": "Alan Ott, Signal 11 Software",
+      "about": "Game controllers, as a part of SDL",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/libusb/hidapi",
+      "text": "hidapi.txt"
+    },
+    {
+      "name": "IconFontCppHeaders",
+      "by": "Juliette Foucaut and Doug Binks",
+      "about": "Names of the icons",
+      "license": "Zlib",
+      "url": "https://github.com/juliettef/IconFontCppHeaders",
+      "text": "iconfontcppheaders.txt"
+    },
+    {
+      "name": "ImGui Club",
+      "by": "Omar Cornut",
+      "about": "Memory editor",
+      "license": "MIT",
+      "url": "https://github.com/ocornut/imgui_club",
+      "text": "imgui-club.txt"
+    },
+    {
+      "name": "libchdr",
+      "by": "Romain Tisserand and contributors",
+      "about": "CHD disc images",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/rtissera/libchdr",
+      "text": "libchdr.txt"
+    },
+    {
+      "name": "LightweightSemaphore",
+      "by": "Jeff Preshing",
+      "about": "A part of ConcurrentQueue",
+      "license": "Zlib",
+      "url": "https://github.com/preshing/cpp11-on-multicore",
+      "text": "lightweightsemaphore.txt"
+    },
+    {
+      "name": "LZ4",
+      "by": "Yann Collet",
+      "about": "Compression",
+      "license": "BSD-2-Clause",
+      "url": "https://lz4.org",
+      "text": "lz4.txt"
+    },
+    {
+      "name": "LZMA SDK",
+      "by": "Igor Pavlov",
+      "about": "Compression of CHD disc images",
+      "license": "Public domain",
+      "url": "https://www.7-zip.org/sdk.html",
+      "text": "lzma.txt"
+    },
+    {
+      "name": "miniz",
+      "by": "Rich Geldreich, RAD Game Tools and Valve",
+      "about": "Compression",
+      "license": "MIT",
+      "url": "https://github.com/richgel999/miniz",
+      "text": "miniz.txt"
+    },
+    {
+      "name": "mio",
+      "by": "mandreyel and StrikerX3",
+      "about": "Reading large files",
+      "license": "MIT",
+      "url": "https://github.com/StrikerX3/mio",
+      "text": "mio.txt"
+    },
+    {
+      "name": "nghttp2",
+      "by": "Tatsuhiro Tsujikawa and contributors",
+      "about": "HTTP/2 downloads",
+      "license": "MIT",
+      "url": "https://nghttp2.org",
+      "text": "nghttp2.txt"
+    },
+    {
+      "name": "nlohmann/json",
+      "by": "Niels Lohmann",
+      "about": "JSON files",
+      "license": "MIT",
+      "url": "https://json.nlohmann.me",
+      "text": "nlohmann-json.txt"
+    },
+    {
+      "name": "OpenSSL",
+      "by": "the OpenSSL Project Authors",
+      "about": "Secure connections",
+      "license": "Apache-2.0",
+      "url": "https://www.openssl.org",
+      "text": "openssl.txt"
+    },
+    {
+      "name": "RtMidi",
+      "by": "Gary P. Scavone",
+      "about": "MIDI",
+      "license": "MIT (RtMidi)",
+      "url": "https://github.com/thestk/rtmidi",
+      "text": "rtmidi.txt"
+    },
+    {
+      "name": "SDL",
+      "by": "Sam Lantinga and contributors",
+      "about": "Window, sound and controllers",
+      "license": "Zlib",
+      "url": "https://www.libsdl.org",
+      "text": "sdl.txt"
+    },
+    {
+      "name": "semver",
+      "by": "Daniil Goncharov and Alexander Gorbunov",
+      "about": "Version numbers",
+      "license": "MIT",
+      "url": "https://github.com/Neargye/semver",
+      "text": "semver.txt"
+    },
+    {
+      "name": "stb",
+      "by": "Sean Barrett and contributors",
+      "about": "Images and Ogg Vorbis files",
+      "license": "MIT or public domain",
+      "url": "https://github.com/nothings/stb",
+      "text": "stb.txt"
+    },
+    {
+      "name": "toml++",
+      "by": "Mark Gillard",
+      "about": "Settings file",
+      "license": "MIT",
+      "url": "https://github.com/marzer/tomlplusplus",
+      "text": "tomlplusplus.txt"
+    },
+    {
+      "name": "xxHash",
+      "by": "Yann Collet",
+      "about": "Checksums",
+      "license": "BSD-2-Clause",
+      "url": "https://xxhash.com",
+      "text": "xxhash.txt"
+    },
+    {
+      "name": "yuv2rgb",
+      "by": "Adrien Descamps",
+      "about": "Color conversion, as a part of SDL",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/descampsa/yuv2rgb",
+      "text": "yuv2rgb.txt"
+    },
+    {
+      "name": "zlib",
+      "by": "Jean-loup Gailly and Mark Adler",
+      "about": "Compression",
+      "license": "Zlib",
+      "url": "https://zlib.net",
+      "text": "zlib.txt"
+    },
+    {
+      "name": "Zstandard",
+      "by": "Meta Platforms",
+      "about": "Compression",
+      "license": "BSD-3-Clause",
+      "url": "https://facebook.github.io/zstd",
+      "text": "zstd.txt"
+    }
+  ],
+  "fonts": [
+    {
+      "name": "Material Symbols",
+      "by": "Google",
+      "license": "Apache-2.0",
+      "url": "https://fonts.google.com/icons",
+      "text": "font-material-symbols.txt"
+    },
+    {
+      "name": "M PLUS U",
+      "by": "The M+ FONTS Project Authors",
+      "license": "OFL-1.1",
+      "url": "https://github.com/coz-m/MPLUS_FONTS",
+      "text": "font-m-plus-u.txt"
+    },
+    {
+      "name": "Spline Sans",
+      "by": "The Spline Sans Project Authors",
+      "license": "OFL-1.1",
+      "url": "https://github.com/SorkinType/SplineSans",
+      "text": "font-spline-sans.txt"
+    },
+    {
+      "name": "Spline Sans Mono",
+      "by": "The Spline Sans Mono Project Authors",
+      "license": "OFL-1.1",
+      "url": "https://github.com/SorkinType/SplineSansMono",
+      "text": "font-spline-sans-mono.txt"
+    },
+    {
+      "name": "Zen Dots",
+      "by": "The Dots Project Authors",
+      "license": "OFL-1.1",
+      "url": "https://github.com/googlefonts/zen-dots",
+      "text": "font-zen-dots.txt"
+    }
+  ],
+  "thanks": [
+    {
+      "title": "Research and documentation",
+      "items": [
+        {
+          "name": "Saturn hardware research",
+          "by": "Sergiy Dvodnenko (srg320)",
+          "url": "https://github.com/srg320/Saturn_hw"
+        },
+        {
+          "name": "Saturn hardware notes",
+          "by": "Charles MacDonald",
+          "url": "https://web.archive.org/web/20150119062930/http://cgfm2.emuviews.com/saturn.php"
+        },
+        {
+          "name": "antime's feeble Sega Saturn page",
+          "by": "antime",
+          "url": "https://antime.kapsi.fi/sega/"
+        },
+        {
+          "name": "CD block and modchip research",
+          "by": "Pinchy",
+          "url": "https://segaxtreme.net/threads/finally-made-a-working-modchip.14781/"
+        },
+        {
+          "name": "MDF/MDS file format",
+          "by": "Henrik Stokseth"
+        },
+        {
+          "name": "Raw optical disc format",
+          "by": "Joachim Metz",
+          "url": "https://github.com/libyal/libodraw"
+        },
+        {
+          "name": "AICA sound chip research",
+          "by": "Neill Corlett",
+          "url": "https://raw.githubusercontent.com/Senryoku/dreamcast-docs/refs/heads/master/AICA/DOCS/myaica.txt"
+        },
+        {
+          "name": "Dreamcast documents",
+          "by": "Senryoku",
+          "url": "https://github.com/Senryoku/dreamcast-docs"
+        },
+        {
+          "name": "Yabause wiki",
+          "url": "http://wiki.yabause.org/"
+        },
+        {
+          "name": "Sega Retro",
+          "url": "https://segaretro.org/Sega_Saturn"
+        }
+      ]
+    },
+    {
+      "title": "Tools and tests",
+      "items": [
+        {
+          "name": "libyaul",
+          "by": "mrkotfw and contributors",
+          "url": "https://github.com/yaul-org/libyaul"
+        },
+        {
+          "name": "Single step tests",
+          "by": "raddad772",
+          "url": "https://github.com/SingleStepTests"
+        },
+        {
+          "name": "Saturn tests",
+          "by": "celeriyacon",
+          "url": "https://github.com/celeriyacon"
+        }
+      ]
+    },
+    {
+      "title": "Emulators that inspired Ymir",
+      "items": [
+        {
+          "name": "Saturn MiSTer",
+          "by": "Sergiy Dvodnenko (srg320)",
+          "url": "https://github.com/MiSTer-devel/Saturn_MiSTer"
+        },
+        {
+          "name": "Mednafen",
+          "by": "the Mednafen Team",
+          "url": "https://mednafen.github.io"
+        },
+        {
+          "name": "Yaba Sanshiro 2",
+          "by": "devmiyax",
+          "url": "https://github.com/devmiyax/yabause"
+        },
+        {
+          "name": "Yabause",
+          "by": "Guillaume Duhamel and contributors",
+          "url": "https://github.com/Yabause/yabause"
+        },
+        {
+          "name": "Mesen2",
+          "by": "Sour and contributors",
+          "url": "https://github.com/SourMesen/Mesen2"
+        },
+        {
+          "name": "openMSX",
+          "by": "the openMSX developers",
+          "url": "https://github.com/openMSX/openMSX"
+        },
+        {
+          "name": "DuckStation",
+          "by": "Stenzek and contributors",
+          "url": "https://github.com/stenzek/duckstation"
+        }
+      ]
+    }
+  ]
+}

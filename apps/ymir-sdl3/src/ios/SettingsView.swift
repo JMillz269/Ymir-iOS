@@ -418,6 +418,12 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                 }
 
+                SettingsGroup {
+                    SettingsNavRow(icon: "info.circle.fill", tint: .blue, title: "About, License & Credits") {
+                        AboutView()
+                    }
+                }
+
                 Text("Ymir \(version) · Sega Saturn emulator")
                     .font(.footnote)
                     .foregroundStyle(.secondary)

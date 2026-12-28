@@ -462,6 +462,7 @@ if (IOS)
         src/ios/Ymir-Bridging-Header.h
         src/ios/YmirHost.h
         src/ios/YmirHost.mm
+        src/ios/AboutView.swift
         src/ios/ArtworkSearchView.swift
         src/ios/GameLibrary.swift
         src/ios/GameMenuView.swift
@@ -627,6 +628,10 @@ if (WIN32)
     )
 endif ()
 if (IOS)
+    # The license and the credits
+    add_subdirectory(res/ios/credits)
+    target_link_libraries(ymir-sdl3 PRIVATE ymir-sdl3::credits)
+
     target_link_libraries(ymir-sdl3 PRIVATE
         "-framework UIKit"
         "-framework SwiftUI"

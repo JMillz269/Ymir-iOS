@@ -48,3 +48,18 @@ A work-in-progress Sega Saturn emulator ported to iOS. This port is supported by
 
 If you enjoy this project and want to help the original dev keep developing them, consider supporting them:
 - [Patreon](https://www.patreon.com/StrikerX3) for ongoing support
+
+## License and credits
+
+Ymir-iOS is a modified version of [Ymir](https://github.com/ymir-emu/Ymir) by StrikerX3 and its [contributors](https://github.com/ymir-emu/Ymir/graphs/contributors). Like Ymir, it is free software under the [GNU General Public License, version 3](LICENSE), and comes without any warranty.
+
+It also has code adapted from these projects:
+
+- [MeloCafe](https://github.com/stossy11/MeloCafe) by stossy11, based on [Cemu](https://github.com/cemu-project/Cemu) (MPL-2.0), and [StosDebug](https://github.com/JMillz269/StosDebug), originally by Stossy11: JIT setup and TXM detection
+- [Flycast](https://github.com/JMillz269/flycast-ios) (GPL-2.0-or-later): JIT setup
+- [Mednafen](https://mednafen.github.io) (GPL-2.0-or-later): game database
+- [Yabause](https://github.com/Yabause/yabause) (GPL-2.0-or-later): CD drive timings
+- [Save Game Extractor](https://github.com/slinga-homebrew/Save-Game-Extractor) by slinga-homebrew (GPL-3.0): header of exported saves
+- [cppcoro](https://github.com/lewissbaker/cppcoro) by Lewis Baker (MIT): thread events
+
+The full list, with the libraries, the fonts and all license texts, is in the app under Settings > About, License & Credits, and in [apps/ymir-sdl3/res/ios/credits](apps/ymir-sdl3/res/ios/credits).

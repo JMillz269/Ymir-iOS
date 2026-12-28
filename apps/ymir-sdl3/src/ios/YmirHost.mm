@@ -13,7 +13,11 @@
 #include <ymir/util/perf_counters.hpp>
 #include <ymir/jit/jit_memory.hpp>
 
+#include <cmrc/cmrc.hpp>
+
 #include <string>
+
+CMRC_DECLARE(ymir_sdl3_credits);
 
 static __weak UIWindow *s_gameWindow = nil;
 
@@ -27,6 +31,16 @@ static NSString *ToNSString(const std::filesystem::path &path) {
 }
 
 @implementation YmirHost
+
++ (nullable NSString *)creditsFile:(NSString *)name {
+    const auto files = cmrc::ymir_sdl3_credits::get_filesystem();
+    const std::string path = name.UTF8String;
+    if (!files.is_file(path)) {
+        return nil;
+    }
+    const cmrc::file file = files.open(path);
+    return [[NSString alloc] initWithBytes:file.begin() length:file.size() encoding:NSUTF8StringEncoding];
+}
 
 /// Reacts to what the system does to the app: leaving the game when it's covered or sent to the background, and the
 /// sound going away from headphones.
