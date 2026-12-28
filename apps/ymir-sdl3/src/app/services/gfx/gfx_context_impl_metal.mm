@@ -512,6 +512,59 @@ struct MetalGraphicsContext::Impl {
     bool fxNeedsClear = false;
     bool fxResetHistory = true;
 
+    /// A scaler set aside with its images. Games go back and forth between a few resolutions (the BIOS, title screens,
+    /// videos), and the Metal memory in use grew by about 30 MB with every change while each got a new scaler.
+    struct SpareUpscaler {
+        id<MTLTexture> input = nil, output = nil, depth = nil, motion = nil;
+        id scaler = nil;
+        UpscaleMode mode = UpscaleMode::Off;
+        MTLPixelFormat format = MTLPixelFormatInvalid;
+        uint32 inWidth = 0, inHeight = 0, outWidth = 0, outHeight = 0;
+        bool needsClear = false;
+    };
+    static constexpr size_t kMaxSpareUpscalers = 2;
+    std::deque<SpareUpscaler> fxSpares; // most recently used first
+
+    /// Sets the current scaler aside
+    void ParkUpscaler() {
+        if (fxScaler == nil) {
+            return;
+        }
+        fxSpares.push_front({fxInput, fxOutput, fxDepth, fxMotion, fxScaler, fxScalerMode, fxFormat, fxInWidth, fxInHeight,
+                             fxOutWidth, fxOutHeight, fxNeedsClear});
+        if (fxSpares.size() > kMaxSpareUpscalers) {
+            fxSpares.pop_back();
+        }
+        ClearUpscaler();
+    }
+
+    /// Uses the scaler set aside for the given sizes again, if there is one
+    bool UnparkUpscaler(MTLPixelFormat format, uint32 inW, uint32 inH, uint32 outW, uint32 outH) {
+        for (auto it = fxSpares.begin(); it != fxSpares.end(); ++it) {
+            if (it->mode == upscaleMode && it->format == format && it->inWidth == inW && it->inHeight == inH &&
+                it->outWidth == outW && it->outHeight == outH) {
+                const SpareUpscaler spare = *it;
+                fxSpares.erase(it);
+                ParkUpscaler();
+                fxInput = spare.input;
+                fxOutput = spare.output;
+                fxDepth = spare.depth;
+                fxMotion = spare.motion;
+                fxScaler = spare.scaler;
+                fxScalerMode = spare.mode;
+                fxFormat = spare.format;
+                fxInWidth = spare.inWidth;
+                fxInHeight = spare.inHeight;
+                fxOutWidth = spare.outWidth;
+                fxOutHeight = spare.outHeight;
+                fxNeedsClear = spare.needsClear;
+                fxResetHistory = true; // (the frames it remembers are from before)
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool SupportsUpscaling() const {
 #if YMIR_HAS_METALFX
         if (@available(iOS 16.0, *)) {
@@ -522,7 +575,13 @@ struct MetalGraphicsContext::Impl {
         return false;
     }
 
+    /// Releases the scaler in use and the ones set aside
     void ReleaseUpscaler() {
+        ClearUpscaler();
+        fxSpares.clear();
+    }
+
+    void ClearUpscaler() {
         fxInput = nil;
         fxOutput = nil;
         fxDepth = nil;
@@ -554,14 +613,18 @@ struct MetalGraphicsContext::Impl {
             fxInHeight == inH && fxOutWidth == outW && fxOutHeight == outH) {
             return true;
         }
-        ReleaseUpscaler();
+        if (UnparkUpscaler(format, inW, inH, outW, outH)) {
+            return true;
+        }
+        const double memoryBefore = device.currentAllocatedSize / 1048576.0;
+        ParkUpscaler();
 
         fxInput = NewPrivateTexture(format, inW, inH, MTLTextureUsageShaderRead, @"[Ymir-GCtx] MetalFX input");
         fxOutput = NewPrivateTexture(format, outW, outH,
                                      MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
                                      @"[Ymir-GCtx] MetalFX output");
         if (fxInput == nil || fxOutput == nil) {
-            ReleaseUpscaler();
+            ClearUpscaler();
             return false;
         }
 
@@ -607,7 +670,7 @@ struct MetalGraphicsContext::Impl {
             fxScalerMode = UpscaleMode::Spatial;
         }
         if (fxScaler == nil) {
-            ReleaseUpscaler();
+            ClearUpscaler();
             return false;
         }
 
@@ -616,6 +679,12 @@ struct MetalGraphicsContext::Impl {
         fxInHeight = inH;
         fxOutWidth = outW;
         fxOutHeight = outH;
+        if (ymir::perf::detailedLog.load(std::memory_order_relaxed)) {
+            ymir::vdp::metal::LogMessage("display: new MetalFX scaler, %ux%u to %ux%u, %zu set aside; Metal memory in use "
+                                         "by the whole app: %.0f MB before, %.0f MB after",
+                                         inW, inH, outW, outH, fxSpares.size(), memoryBefore,
+                                         device.currentAllocatedSize / 1048576.0);
+        }
         return true;
     }
 #endif
@@ -1094,8 +1163,12 @@ struct MetalGraphicsContext::Impl {
                 stagingBytes += buffer.length;
             }
         }
-        const NSUInteger upscalerBytes =
+        NSUInteger upscalerBytes =
             fxInput.allocatedSize + fxOutput.allocatedSize + fxDepth.allocatedSize + fxMotion.allocatedSize;
+        for (const SpareUpscaler &spare : fxSpares) {
+            upscalerBytes += spare.input.allocatedSize + spare.output.allocatedSize + spare.depth.allocatedSize +
+                             spare.motion.allocatedSize;
+        }
         ymir::vdp::metal::LogMessage(
             "display: %.0f MB of Metal memory for %zu textures, %.0f MB for uploading to them, %.0f MB for the images of "
             "MetalFX, about %.0f MB for the screen (%ux%u); in use by the whole app: %.0f MB",
