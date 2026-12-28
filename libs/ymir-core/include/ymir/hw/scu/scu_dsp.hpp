@@ -70,6 +70,7 @@ public:
         if (IsProgramDMAPending()) {
             dmaRun = false;
         }
+        m_dmaBusyCycles = 0;
         PC = value;
         nextInstr.u32 = 0;
     }
@@ -321,7 +322,7 @@ public:
         result |= bit::test<0>(cond) && zero;
         result |= bit::test<1>(cond) && sign;
         result |= bit::test<2>(cond) && carry;
-        result |= bit::test<3>(cond) && IsDMAActive();
+        result |= bit::test<3>(cond) && IsDMABusy();
         const bool invert = bit::test<5>(cond);
         return result == invert;
     }
@@ -334,10 +335,18 @@ public:
         return dmaRun && !dmaToD0 && dmaDst == 4;
     }
 
-    // Determines if a DMA transfer is in progress (T0), not counting transfers to Program RAM that are waiting for their
+    // Determines if there is a DMA transfer to run, not counting transfers to Program RAM that are waiting for their
     // destination: these only move along when the program does, so nothing else can wait for them.
     [[nodiscard]] FORCE_INLINE bool IsDMAActive() const {
         return dmaRun && !IsProgramDMAPending();
+    }
+
+    // Retrieves the T0 flag, which is set for as long as a DMA transfer takes.
+    //
+    // All data is transferred before the next instruction, but programs need to see the flag change: some wait for it to
+    // be set (JMP NT0 to itself) before waiting for it to be cleared (JMP T0 to itself).
+    [[nodiscard]] FORCE_INLINE bool IsDMABusy() const {
+        return m_dmaBusyCycles > 0 || IsDMAActive();
     }
 
     // -------------------------------------------------------------------------
@@ -425,6 +434,8 @@ private:
 
     uint64 m_cyclesSpillover;
 
+    uint32 m_dmaBusyCycles; // How many more DSP cycles T0 is set for
+
     debug::ISCUTracer *m_tracer = nullptr;
 
     void IncrementPC();
@@ -452,6 +463,7 @@ private:
         }
         dmaPC = address;
         RunDMA<debug>(0);
+        m_dmaBusyCycles = 0;
         return true;
     }
 

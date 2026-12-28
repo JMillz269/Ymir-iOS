@@ -12,7 +12,8 @@ Uses save state file version 18.
 
 - GameDB: Slow down VDP1 to normal speed and stall VDP1 drawing on VRAM writes in Z to fix pause menu corruption. (#811)
 - GameDB: Stall VDP1 drawing on VRAM writes in Tokimeki Memorial - Forever with You to fix glitched sprites during intro animation.
-- SCU: Fix SCU DSP DMA transfers to DSP Program RAM writing to the wrong address. Affects the cursor ring and the magic effects in Shining Force III. (#712)
+- SCU: Fix SCU DSP DMA transfers to DSP Program RAM writing to the wrong address. Needed by the effects of Shining Force III.
+- SCU: Keep the SCU DSP's T0 flag set for as long as DMA transfers take. Programs that wait for a transfer to start got stuck. Fixes the cursor ring and the magic effects in Shining Force III. (#712)
 - SCU: Don't repeat the instruction that follows an SCU DSP conditional `MVI` to `PC` that isn't taken.
 - SCU: Don't change `CTn` when an SCU DSP instruction writes an immediate value to a Data RAM bank that it also reads.
 - SMPC: Delay initial INTBACK response. Fixes Primal Rage boot up, hangs and input recognition issues. (#225, #487, #616)

@@ -4,6 +4,8 @@
 
 #include "scu_devlog.hpp"
 
+#include <algorithm>
+
 namespace ymir::scu {
 
 // -----------------------------------------------------------------------------
@@ -21,6 +23,20 @@ FORCE_INLINE static void TraceDSPDMA(debug::ISCUTracer *tracer, bool toD0, uint3
 
 // -----------------------------------------------------------------------------
 // Implementation
+
+// Determines how many DSP cycles a DMA transfer takes per longword.
+FORCE_INLINE static uint32 DMACyclesPerLongword(uint32 address, BusID bus) {
+    switch (bus) {
+    case BusID::ABus: return 4;
+    case BusID::BBus: return address < 0x5C0'0000 ? 13 : 1; // SCSP is much slower than VDP1 and VDP2
+    default: return 1;
+    }
+}
+
+// Determines if the instruction is a jump done while T0 is clear.
+FORCE_INLINE static bool IsJumpNT0(DSPInstr instr) {
+    return (instr.u32 & 0xF3F8'0000) == 0xD240'0000;
+}
 
 SCUDSP::SCUDSP(sys::SH2Bus &bus)
     : m_bus(bus) {
@@ -76,6 +92,7 @@ void SCUDSP::Reset(bool hard) {
     dmaPC = 0;
 
     m_cyclesSpillover = 0u;
+    m_dmaBusyCycles = 0u;
 }
 
 template <bool debug>
@@ -99,6 +116,7 @@ FLATTEN void SCUDSP::Run(uint64 cycles) {
 
         // Bail out if not executing or paused
         if ((!programExecuting && !programStep) || programPaused) {
+            m_dmaBusyCycles -= std::min<uint64>(m_dmaBusyCycles, cycles - cy);
             return;
         }
 
@@ -110,6 +128,10 @@ FLATTEN void SCUDSP::Run(uint64 cycles) {
         case 0b00: Cmd_Operation<debug>(instruction); break;
         case 0b10: Cmd_LoadImm<debug>(instruction); break;
         case 0b11: Cmd_Special<debug>(instruction); break;
+        }
+
+        if (m_dmaBusyCycles > 0) {
+            --m_dmaBusyCycles;
         }
 
         // Clear stepping flag to ensure the DSP only runs one command when stepping
@@ -317,6 +339,11 @@ void SCUDSP::LoadState(const savestate::SCUDSPState &state) {
     dmaAddrD0 = state.dmaAddrD0 & 0x7FFFFFF;
     dmaPC = state.dmaPC;
     m_cyclesSpillover = state.cyclesSpillover;
+
+    // The state doesn't include how long T0 stays set. A program that is waiting for it to be set would wait forever, so
+    // let it see that. The data has been transferred already, so nothing else depends on it. This also gets programs
+    // going that were stuck there because T0 was never set.
+    m_dmaBusyCycles = IsJumpNT0(nextInstr) || IsJumpNT0(programRAM[PC]) ? 4 : 0;
 }
 
 FORCE_INLINE void SCUDSP::IncrementPC() {
@@ -567,9 +594,13 @@ FORCE_INLINE void SCUDSP::Cmd_Special_DMA(DSPInstr command) {
         TraceDSPDMA<debug>(m_tracer, dmaToD0, dmaAddrD0, dmaDst, dmaCount, dmaAddrInc, dmaHold);
     }
 
-    // Nothing happens if there's no bus at that address
-    if (GetBusID(dmaAddrD0) == BusID::None) {
+    if (const BusID bus = GetBusID(dmaAddrD0); bus == BusID::None) {
+        // Nothing happens if there's no bus at that address
         dmaRun = false;
+    } else {
+        // T0 is set from the next instruction on (one cycle is for this one). Transfers done back to back add up.
+        const uint32 count = dmaCount != 0 ? dmaCount : 256;
+        m_dmaBusyCycles += count * DMACyclesPerLongword(dmaAddrD0, bus) + 1;
     }
 
     devlog::trace<grp::dsp>("DSP DMA command: {:04X} @ {:02X}", command.u32, PC);

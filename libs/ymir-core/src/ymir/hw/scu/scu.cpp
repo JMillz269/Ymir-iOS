@@ -1278,7 +1278,7 @@ FORCE_INLINE T SCU::ReadReg(uint32 address) {
             bit::deposit_into<20>(value, m_dsp.carry);
             bit::deposit_into<21>(value, m_dsp.zero);
             bit::deposit_into<22>(value, m_dsp.sign);
-            bit::deposit_into<23>(value, m_dsp.IsDMAActive());
+            bit::deposit_into<23>(value, m_dsp.IsDMABusy());
             if constexpr (!peek) {
                 m_dsp.overflow = false;
                 m_dsp.programEnded = false;

@@ -1,7 +1,8 @@
-// Checks how the SCU DSP handles DMA transfers to its own program RAM.
+// Checks how the SCU DSP handles DMA transfers to its own program RAM and the flag that tells programs about transfers.
 //
-// Games use these to swap parts of the DSP program while it's running. Shining Force III does it for the ring around the
-// active character and for the magic effects; both come out as scattered slivers if the code ends up in the wrong place.
+// Shining Force III draws the ring around the active character and the magic effects with DSP programs that rely on both.
+// The effects come out as scattered slivers if the code ends up in the wrong place, and not at all if the program never
+// sees that a transfer has started (T0).
 //
 // Usage: scu_dsp_test (prints the checks that fail, exits with 1 if there are any)
 //
@@ -37,7 +38,16 @@ constexpr uint32 LoadProgram(uint32 count) {
 }
 
 constexpr uint32 MC0 = 0, RA0 = 6, WA0 = 7, PC = 12;
-constexpr uint32 kCondZ = 0b100001; // Z=1
+constexpr uint32 kCondZ = 0b100001;   // Z=1
+constexpr uint32 kCondT0 = 0b101000;  // T0=1
+constexpr uint32 kCondNT0 = 0b001000; // T0=0
+
+constexpr uint32 kLoadBank1 = 0xC001'0103; // DMA D0,MC1,#3
+
+// JMP <cond>,SImm
+constexpr uint32 JMPCond(uint32 cond, uint32 target) {
+    return 0xD200'0000 | (cond << 19) | target;
+}
 
 struct Machine {
     std::array<uint8, 0x100000> ram{};
@@ -146,6 +156,32 @@ int main() {
         auto m = std::make_unique<Machine>(std::vector<uint32>{MVICond(PC, kCondZ, 0x40), MVI(MC0, 6), kEND}, code);
         m->Run();
         Check("Conditional MVI to PC, not done: the next instruction runs once", m->Output() == std::vector<uint32>{6});
+    }
+    {
+        // Shining Force III waits for a transfer to start and then for it to end
+        const std::vector<uint32> program{MVI(RA0, kCodeAddress >> 2), kLoadBank1, JMPCond(kCondNT0, 2), JMPCond(kCondT0, 3),
+                                          kNOP, MVI(MC0, 7), kEND};
+        auto m = std::make_unique<Machine>(program, code);
+        m->Run(4);
+        Check("T0: set after a transfer starts", m->dsp.IsDMABusy());
+        Check("T0: doesn't stall the SH-2s", !m->dsp.IsDMAActive());
+        Check("T0: the data is there already", m->dsp.dataRAM[1][0] == code[0] && m->dsp.dataRAM[1][2] == code[2]);
+        m->Run();
+        Check("T0: the program goes on once the transfer ends",
+              m->Output() == std::vector<uint32>{7} && !m->dsp.programExecuting && !m->dsp.IsDMABusy());
+
+        // Save states don't have the flag: a program that was about to wait for it, or got stuck there, has to go on
+        for (uint32 instructions = 2; instructions < 12; ++instructions) {
+            auto before = std::make_unique<Machine>(program, code);
+            before->Run(instructions);
+            savestate::SCUDSPState state{};
+            before->dsp.SaveState(state);
+            auto after = std::make_unique<Machine>(program, code);
+            after->dsp.LoadState(state);
+            after->Run();
+            Check("T0: the program goes on after loading a save state",
+                  after->Output() == std::vector<uint32>{7} && !after->dsp.programExecuting);
+        }
     }
     {
         // MOV MC0,X with MOV #-1,MC0: the write is ignored, CT0 only moves for the read
