@@ -202,6 +202,20 @@ void TouchControls::ComputeLayout(SDL_Window *window, ImVec2 displaySize) {
             const ImVec2 center = base.centers[ElementControl(e)];
             placements[e] = {(center.x - left) / safeW, (center.y - top) / safeH, 1.0f};
         }
+        if (m_orientation == 0) {
+            // The controls don't fit beside each other at full size in portrait, so they are smaller there and take
+            // three rows at the bottom: L and R, the D-pad and the buttons, Menu and Start. On a phone that's about the
+            // space below a picture in the middle of the display. Distances are fractions of the width.
+            const auto place = [&](float x, float fromBottom, float scale) {
+                return Placement{x, std::max(0.0f, 1.0f - fromBottom * safeW / safeH), scale};
+            };
+            placements[ElL] = place(0.22f, 0.588f, 0.7f);
+            placements[ElR] = place(0.78f, 0.588f, 0.7f);
+            placements[ElDPad] = place(0.22f, 0.32f, 0.75f);
+            placements[ElButtons] = place(0.705f, 0.32f, 0.735f);
+            placements[ElMenu] = place(0.36f, 0.06f, 0.8f);
+            placements[ElStart] = place(0.64f, 0.06f, 0.8f);
+        }
         m_buttonSpacing[m_orientation] = kDefaultSpacing;
         m_groupPending[m_orientation] = false;
         m_placementsReady[m_orientation] = true;
@@ -760,7 +774,14 @@ std::array<bool, TouchControls::_Count> TouchControls::ControlsAt(ImVec2 pos) co
     const float dx = pos.x - m_layout.dpadCenter.x;
     const float dy = pos.y - m_layout.dpadCenter.y;
     const float dist = std::sqrt(dx * dx + dy * dy);
-    if (dist <= m_layout.dpadRadius * 1.5f && dist >= m_layout.dpadRadius * 0.18f) {
+    // It reaches further than it's drawn, for thumbs that slide off its edge, but not over other controls
+    bool onOtherControl = false;
+    if (dist > m_layout.dpadRadius) {
+        for (int c = A; c < _Count; ++c) {
+            onOtherControl |= InsideEllipse(pos, m_layout.centers[c], m_layout.halfSizes[c], 0.0f);
+        }
+    }
+    if (!onOtherControl && dist <= m_layout.dpadRadius * 1.5f && dist >= m_layout.dpadRadius * 0.18f) {
         // Inclusion threshold: sin(22.5deg) of the distance on the minor axis counts as a diagonal
         const float t = dist * 0.38f;
         state[Left] = dx < -t;
