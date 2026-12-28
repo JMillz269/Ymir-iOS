@@ -66,6 +66,10 @@ public:
                 return;
             }
         }
+        // A transfer to Program RAM that is still waiting for its destination is dropped
+        if (IsProgramDMAPending()) {
+            dmaRun = false;
+        }
         PC = value;
         nextInstr.u32 = 0;
     }
@@ -224,8 +228,9 @@ public:
     }
 
     // D1-Bus writes to [d]
+    // followingPC is the address of the instruction that follows the one doing the write
     template <bool debug>
-    FORCE_INLINE void WriteD1Bus(uint8 index, uint32 value) {
+    FORCE_INLINE void WriteD1Bus(uint8 index, uint32 value, uint8 followingPC) {
         switch (index) {
         case 0b0000: // MC0
         case 0b0001: // MC1
@@ -240,8 +245,14 @@ public:
         }
         case 0b0100: RX = value; break;
         case 0b0101: P.u64 = bit::extract<0, 47>(static_cast<sint64>(static_cast<sint32>(value))); break;
-        case 0b0110: dmaReadAddr = (value << 2u) & 0x7FF'FFFC; break;
-        case 0b0111: dmaWriteAddr = (value << 2u) & 0x7FF'FFFC; break;
+        case 0b0110:
+            FinishProgramDMA<debug>(followingPC);
+            dmaReadAddr = (value << 2u) & 0x7FF'FFFC;
+            break;
+        case 0b0111:
+            FinishProgramDMA<debug>(followingPC);
+            dmaWriteAddr = (value << 2u) & 0x7FF'FFFC;
+            break;
         case 0b1010: loopCount = value & 0xFFF; break;
         case 0b1011: loopTop = value; break;
         case 0b1100: // CT0
@@ -256,8 +267,9 @@ public:
     }
 
     // Immediate writes to [d]
+    // followingPC is the address of the instruction that follows the one doing the write
     template <bool debug>
-    FORCE_INLINE void WriteImm(uint8 index, uint32 value) {
+    FORCE_INLINE void WriteImm(uint8 index, uint32 value, uint8 followingPC) {
         switch (index) {
         case 0b0000: // MC0
         case 0b0001: // MC1
@@ -273,15 +285,19 @@ public:
         }
         case 0b0100: RX = value; break;
         case 0b0101: P.u64 = bit::extract<0, 47>(static_cast<sint64>(static_cast<sint32>(value))); break;
-        case 0b0110: dmaReadAddr = (value << 2u) & 0x7FF'FFFC; break;
-        case 0b0111: dmaWriteAddr = (value << 2u) & 0x7FF'FFFC; break;
+        case 0b0110:
+            FinishProgramDMA<debug>(followingPC);
+            dmaReadAddr = (value << 2u) & 0x7FF'FFFC;
+            break;
+        case 0b0111:
+            FinishProgramDMA<debug>(followingPC);
+            dmaWriteAddr = (value << 2u) & 0x7FF'FFFC;
+            break;
         case 0b1010: loopCount = value & 0xFFF; break;
         case 0b1100:
-            loopTop = PC;
+            loopTop = followingPC;
             PC = value;
-            if (dmaRun) {
-                dmaPC = PC;
-            }
+            FinishProgramDMA<debug>(PC);
             break;
         }
     }
@@ -305,9 +321,23 @@ public:
         result |= bit::test<0>(cond) && zero;
         result |= bit::test<1>(cond) && sign;
         result |= bit::test<2>(cond) && carry;
-        result |= bit::test<3>(cond) && dmaRun;
+        result |= bit::test<3>(cond) && IsDMAActive();
         const bool invert = bit::test<5>(cond);
         return result == invert;
+    }
+
+    // -------------------------------------------------------------------------
+    // DMA state
+
+    // Determines if a DMA transfer to Program RAM is waiting for the instruction that sets its destination.
+    [[nodiscard]] FORCE_INLINE bool IsProgramDMAPending() const {
+        return dmaRun && !dmaToD0 && dmaDst == 4;
+    }
+
+    // Determines if a DMA transfer is in progress (T0), not counting transfers to Program RAM that are waiting for their
+    // destination: these only move along when the program does, so nothing else can wait for them.
+    [[nodiscard]] FORCE_INLINE bool IsDMAActive() const {
+        return dmaRun && !IsProgramDMAPending();
     }
 
     // -------------------------------------------------------------------------
@@ -386,7 +416,7 @@ public:
     uint32 dmaWriteAddr; // DMA write address (WA0, 25 bits, starting from 2)
     uint32 dmaAddrInc;   // DMA address increment
     uint32 dmaAddrD0;    // Current DMA D0 address
-    uint32 dmaPC;        // Initial DMA PC address (when writing to Program RAM)
+    uint8 dmaPC;         // DMA PC address (when writing to Program RAM)
 
 private:
     sys::SH2Bus &m_bus;
@@ -407,6 +437,24 @@ private:
         }
     }
 
+    // Completes a pending DMA transfer to Program RAM, writing to the specified address.
+    //
+    // The transfer starts when the DMA command executes, but the first write -- to wherever PC points to by then -- takes
+    // a few cycles to happen. When it's done, PC is loaded from TOP and the prefetched instruction is discarded.
+    //
+    // Programs follow the DMA command with an instruction that makes the DSP wait for the transfer. That's normally
+    // MVI SImm,PC, which sets both the destination of the transfer (PC) and the address to continue from (TOP). Changing
+    // RA0 or WA0, starting another transfer and ending the program also wait for the transfer to finish.
+    template <bool debug>
+    FORCE_INLINE bool FinishProgramDMA(uint8 address) {
+        if (!IsProgramDMAPending()) [[likely]] {
+            return false;
+        }
+        dmaPC = address;
+        RunDMA<debug>(0);
+        return true;
+    }
+
     // Command interpreters
 
 #define TPL_DEBUG template <bool debug>
@@ -416,7 +464,7 @@ private:
     TPL_DEBUG void Cmd_Special_DMA(DSPInstr instr);
     void Cmd_Special_Jump(DSPInstr instr);
     void Cmd_Special_Loop(DSPInstr instr);
-    void Cmd_Special_End(DSPInstr instr);
+    TPL_DEBUG void Cmd_Special_End(DSPInstr instr);
 #undef TPL_DEBUG
 };
 

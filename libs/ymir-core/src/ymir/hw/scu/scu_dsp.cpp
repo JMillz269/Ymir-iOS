@@ -72,6 +72,8 @@ void SCUDSP::Reset(bool hard) {
     dmaReadAddr = 0;
     dmaWriteAddr = 0;
     dmaAddrInc = 0;
+    dmaAddrD0 = 0;
+    dmaPC = 0;
 
     m_cyclesSpillover = 0u;
 }
@@ -86,15 +88,17 @@ FLATTEN void SCUDSP::Run(uint64 cycles) {
     // FIXME: WipEout (USA) needs more accurate timings for the DSP to fix exploding geometry
 
     for (uint64 cy = 0; cy < cycles; cy++) {
-        // Bail out if not executing
-        if (!programExecuting && !programStep) {
-            RunDMA<debug>(0);
-            return;
+        // Run the transfer started by the previous instruction, except for transfers to program RAM, which are finished by
+        // the instruction that sets their destination (see FinishProgramDMA).
+        // HACK: This fixes Grandia FMVs... what the heck is this DMA doing on real hardware?!?
+        if (IsDMAActive()) {
+            if (RunDMA<debug>(0)) {
+                return;
+            }
         }
 
-        // Bail out if paused
-        if (programPaused) {
-            RunDMA<debug>(0);
+        // Bail out if not executing or paused
+        if ((!programExecuting && !programStep) || programPaused) {
             return;
         }
 
@@ -102,33 +106,11 @@ FLATTEN void SCUDSP::Run(uint64 cycles) {
         const DSPInstr instruction = nextInstr;
         nextInstr = programRAM[PC];
 
-        // const bool doDMA = dmaRun;
-        if (dmaRun) {
-            dmaPC = PC;
-            // HACK: This fixes Grandia FMVs... what the heck is this DMA doing on real hardware?!?
-            if (RunDMA<debug>(0)) {
-                return;
-            }
-        }
-
         switch (instruction.instructionInfo.instructionClass) {
         case 0b00: Cmd_Operation<debug>(instruction); break;
         case 0b10: Cmd_LoadImm<debug>(instruction); break;
         case 0b11: Cmd_Special<debug>(instruction); break;
         }
-
-        // TODO: is this correct?
-        /*if (doDMA) {
-            // Run entire DMA if writing to program RAM, otherwise run a single transfer
-            if (!dmaToD0 && dmaDst == 4) {
-                RunDMA<debug>(0);
-            } else {
-                // FIXME/HACK: WipEout (USA) doesn't go past menus if we run less DMA steps here
-                // RunDMA<debug>(1);
-                // RunDMA<debug>(16);
-                RunDMA<debug>(0);
-            }
-        }*/
 
         // Clear stepping flag to ensure the DSP only runs one command when stepping
         programStep = false;
@@ -159,7 +141,6 @@ bool SCUDSP::RunDMA(uint64 cycles) {
     const uint32 ctIndex = toD0 ? dmaSrc : dmaDst;
     const bool useDataRAM = ctIndex <= 3;
     const bool useProgramRAM = !toD0 && ctIndex == 4;
-    uint8 programRAMIndex = dmaPC;
 
     do {
         if (toD0) {
@@ -210,7 +191,7 @@ bool SCUDSP::RunDMA(uint64 cycles) {
             if (useDataRAM) {
                 dataRAM[ctIndex][CT.array[ctIndex]] = value;
             } else if (useProgramRAM) {
-                programRAM[programRAMIndex++].u32 = value;
+                programRAM[dmaPC++].u32 = value;
             }
         }
         dmaAddrD0 &= 0x7FF'FFFF;
@@ -288,6 +269,7 @@ void SCUDSP::SaveState(savestate::SCUDSPState &state) const {
     state.dmaWriteAddr = dmaWriteAddr;
     state.dmaAddrInc = dmaAddrInc;
     state.dmaAddrD0 = dmaAddrD0;
+    state.dmaPC = dmaPC;
     state.cyclesSpillover = m_cyclesSpillover;
 }
 
@@ -333,6 +315,7 @@ void SCUDSP::LoadState(const savestate::SCUDSPState &state) {
     dmaWriteAddr = state.dmaWriteAddr & 0x7FFFFFC;
     dmaAddrInc = state.dmaAddrInc;
     dmaAddrD0 = state.dmaAddrD0 & 0x7FFFFFF;
+    dmaPC = state.dmaPC;
     m_cyclesSpillover = state.cyclesSpillover;
 }
 
@@ -350,6 +333,7 @@ FORCE_INLINE void SCUDSP::IncrementPC() {
 
 template <bool debug>
 FORCE_INLINE void SCUDSP::Cmd_Operation(DSPInstr instr) {
+    const uint8 followingPC = PC;
     IncrementPC();
 
     // D1-Bus MOVs to MC0-3 using the a bank that was read by any of the three busses prevents writes and CT updates.
@@ -453,13 +437,13 @@ FORCE_INLINE void SCUDSP::Cmd_Operation(DSPInstr instr) {
         const sint32 imm = instr.aluInfo.d1BusImm;
         const uint8 dst = instr.aluInfo.d1BusDest;
         if (dst < 0x4 && (dataRAMReads & (1u << dst))) {
-            CT.u32 &= ~(1 << (dst * 8));
+            // Prevent writes to Data RAM if the bank was read
         } else if (dst == 0x4 && bit::test<2>(instr.aluInfo.xBusOp)) {
             // Prevent writes to X if X-Bus has written to it
         } else if (dst == 0x5 && bit::test<1>(instr.aluInfo.xBusOp)) {
             // Prevent writes to P if X-Bus has written to it
         } else {
-            WriteD1Bus<debug>(dst, imm);
+            WriteD1Bus<debug>(dst, imm, followingPC);
         }
         break;
     }
@@ -479,7 +463,7 @@ FORCE_INLINE void SCUDSP::Cmd_Operation(DSPInstr instr) {
                 void(ReadSource<debug>(src));
             } else {
                 const uint32 value = ReadSource<debug>(src);
-                WriteD1Bus<debug>(dst, value);
+                WriteD1Bus<debug>(dst, value, followingPC);
             }
         } else if (dst < 0x4 && src >= 0x4 && src < 0x8 && dst != (src & 3)) {
             // Reads from MC0-3 should still increment CT
@@ -498,18 +482,8 @@ template <bool debug>
 FORCE_INLINE void SCUDSP::Cmd_LoadImm(DSPInstr instr) {
     const uint8 dst = instr.loadInfo.loadControl.storageLocation;
 
-    const bool writeToPC = dst == 0b1100;
-    if (looping) {
-        if (loopCount == 0) {
-            looping = false;
-            if (!writeToPC) {
-                ++PC;
-            }
-        }
-        loopCount = (loopCount - 1) & 0xFFF;
-    } else if (!writeToPC) {
-        ++PC;
-    }
+    const uint8 followingPC = PC;
+    IncrementPC();
 
     sint32 imm;
     if (instr.loadInfo.loadControl.conditionalLoad) {
@@ -527,7 +501,7 @@ FORCE_INLINE void SCUDSP::Cmd_LoadImm(DSPInstr instr) {
         imm = instr.loadInfo.unconditional.imm;
     }
 
-    WriteImm<debug>(dst, imm);
+    WriteImm<debug>(dst, imm, followingPC);
 }
 
 template <bool debug>
@@ -537,18 +511,17 @@ FORCE_INLINE void SCUDSP::Cmd_Special(DSPInstr instr) {
     case 0b00: Cmd_Special_DMA<debug>(instr); break;
     case 0b01: Cmd_Special_Jump(instr); break;
     case 0b10: Cmd_Special_Loop(instr); break;
-    case 0b11: Cmd_Special_End(instr); break;
+    case 0b11: Cmd_Special_End<debug>(instr); break;
     }
 }
 
 template <bool debug>
 FORCE_INLINE void SCUDSP::Cmd_Special_DMA(DSPInstr command) {
+    const uint8 followingPC = PC;
     IncrementPC();
 
     // Finish previous DMA transfer
-    if (dmaRun) {
-        RunDMA<debug>(0);
-    }
+    FinishProgramDMA<debug>(followingPC);
 
     dmaRun = true;
     dmaToD0 = command.specialInfo.dmaInfo.direction;
@@ -594,6 +567,11 @@ FORCE_INLINE void SCUDSP::Cmd_Special_DMA(DSPInstr command) {
         TraceDSPDMA<debug>(m_tracer, dmaToD0, dmaAddrD0, dmaDst, dmaCount, dmaAddrInc, dmaHold);
     }
 
+    // Nothing happens if there's no bus at that address
+    if (GetBusID(dmaAddrD0) == BusID::None) {
+        dmaRun = false;
+    }
+
     devlog::trace<grp::dsp>("DSP DMA command: {:04X} @ {:02X}", command.u32, PC);
 }
 
@@ -628,12 +606,16 @@ FORCE_INLINE void SCUDSP::Cmd_Special_Loop(DSPInstr command) {
     }
 }
 
+template <bool debug>
 FORCE_INLINE void SCUDSP::Cmd_Special_End(DSPInstr command) {
     // END
     // ENDI
     IncrementPC();
 
-    programExecuting = false;
+    // A pending DMA transfer to program RAM keeps the program running from TOP
+    if (!FinishProgramDMA<debug>(PC)) {
+        programExecuting = false;
+    }
     if (command.specialInfo.endInfo.interrupt && !programEnded) {
         programEnded = true;
         m_cbTriggerDSPEnd();
