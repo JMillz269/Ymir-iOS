@@ -18,6 +18,7 @@ Uses save state file version 18.
 - SCU: Don't change `CTn` when an SCU DSP instruction writes an immediate value to a Data RAM bank that it also reads.
 - SMPC: Delay initial INTBACK response. Fixes Primal Rage boot up, hangs and input recognition issues. (#225, #487, #616)
 - SMPC: Disable the MC68EC000 when switching clocks.
+- VDP2 (hardware renderers): Use the size of the bitmap, not of the scroll map, as the display area of bitmap RBGs. Fixes extra copies of the magic circle all over the ground in Shining Force III.
 
 
 ## Version 0.4.3

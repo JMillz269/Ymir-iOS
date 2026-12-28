@@ -1064,7 +1064,6 @@ uint4 DrawScrollRBG(uint2 pos, uint index, uint rotSel, uint2 scrollPos) {
 
 uint4 DrawBitmapRBG(uint2 pos, uint index, uint rotSel, uint2 scrollPos) {
     const RBGParams params = g_layerRenderParams[0].rbg[index];
-    const uint screenOverProcess = params.screenOverProcess;
 
     uint2 rotPos = pos;
     if (params.base.mosaicEnable) {
@@ -1072,14 +1071,14 @@ uint4 DrawBitmapRBG(uint2 pos, uint index, uint rotSel, uint2 scrollPos) {
         rotPos.x -= rotPos.x % mosaicH;
     }
 
-    const uint2 pageShift = g_layerRenderParams[0].rbg[rotSel].base.pageShift;
-
-    // Determine maximum coordinates and screen over process
+    // Determine maximum coordinates and screen over process.
+    // Unlike scroll BGs, which cover all 16 planes, the display area is the size of the bitmap.
+    const uint screenOverProcess = g_layerRenderParams[0].rbg[rotSel].screenOverProcess;
     const bool usingFixed512 = screenOverProcess == kScreenOverProcessFixed512;
     const bool usingRepeat = screenOverProcess == kScreenOverProcessRepeat;
     const uint2 scrollSize = usingFixed512
         ? uint2(512, 512)
-        : uint2(512 * 4, 512 * 4) << pageShift;
+        : params.base.bitmapSize;
 
     if (all(scrollPos < scrollSize) || usingRepeat) {
         StoreRotationLineColorData(pos, rotPos, index, rotSel);
