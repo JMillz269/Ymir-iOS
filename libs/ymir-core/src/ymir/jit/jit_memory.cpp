@@ -39,8 +39,8 @@
 #endif
 
 // The detection of TXM and the calls to the JIT enabler are adapted from MeloCafe (https://github.com/stossy11/MeloCafe,
-// MPL-2.0, based on Cemu), by way of an iOS version of Flycast (GPL-2.0-or-later), and from StosDebug
-// (https://github.com/JMillz269/StosDebug, originally by Stossy11).
+// MPL-2.0, based on Cemu), by way of an iOS version of Flycast (GPL-2.0-or-later). The rule for the model identifiers was
+// written by JMillz269 for a modified version of StosDebug (https://github.com/JMillz269/StosDebug).
 
 namespace ymir::jit {
 

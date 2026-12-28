@@ -55,11 +55,13 @@ Ymir-iOS is a modified version of [Ymir](https://github.com/ymir-emu/Ymir) by St
 
 It also has code adapted from these projects:
 
-- [MeloCafe](https://github.com/stossy11/MeloCafe) by stossy11, based on [Cemu](https://github.com/cemu-project/Cemu) (MPL-2.0), and [StosDebug](https://github.com/JMillz269/StosDebug), originally by Stossy11: JIT setup and TXM detection
+- [MeloCafe](https://github.com/stossy11/MeloCafe) by stossy11, based on [Cemu](https://github.com/cemu-project/Cemu) (MPL-2.0): JIT setup and TXM detection
 - [Flycast](https://github.com/JMillz269/flycast-ios) (GPL-2.0-or-later): JIT setup
 - [Mednafen](https://mednafen.github.io) (GPL-2.0-or-later): game database
 - [Yabause](https://github.com/Yabause/yabause) (GPL-2.0-or-later): CD drive timings
 - [Save Game Extractor](https://github.com/slinga-homebrew/Save-Game-Extractor) by slinga-homebrew (GPL-3.0): header of exported saves
 - [cppcoro](https://github.com/lewissbaker/cppcoro) by Lewis Baker (MIT): thread events
+
+JMillz269 made the artwork of the on-screen controller with the help of Grok.
 
 The full list, with the libraries, the fonts and all license texts, is in the app under Settings > About, License & Credits, and in [apps/ymir-sdl3/res/ios/credits](apps/ymir-sdl3/res/ios/credits).

@@ -171,7 +171,10 @@ struct AboutView: View {
         } header: {
             Text("People")
         } footer: {
-            WrappedText("The app icon is the logo of the Ymir project.")
+            WrappedText(
+                "The app icon is the logo of the Ymir project. JMillz269 made the artwork of the on-screen controller "
+                    + "with the help of Grok."
+            )
         }
     }
 

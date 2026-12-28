@@ -40,8 +40,8 @@
     },
     {
       "name": "StosDebug",
-      "by": "Stossy11 and JMillz269",
-      "about": "Telling whether the device has TXM from its model.",
+      "by": "JMillz269",
+      "about": "Telling whether the device has TXM from its model. JMillz269 wrote this for a modified version of StosDebug, an app by Stossy11.",
       "url": "https://github.com/JMillz269/StosDebug"
     },
     {
