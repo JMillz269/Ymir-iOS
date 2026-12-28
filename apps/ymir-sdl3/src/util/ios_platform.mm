@@ -9,6 +9,7 @@
 
 #import <objc/message.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -221,6 +222,24 @@ AutoreleasePool::AutoreleasePool()
 
 AutoreleasePool::~AutoreleasePool() {
     objc_autoreleasePoolPop(m_pool);
+}
+
+void PlayTapHaptic(float intensity) {
+    const CGFloat strength = std::clamp(intensity, 0.0f, 1.0f);
+    const auto play = [](CGFloat value) {
+        static UIImpactFeedbackGenerator *generator =
+            [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleRigid];
+        [generator impactOccurredWithIntensity:value];
+        // Keeps the Taptic Engine ready for a few seconds, so that the next press is felt without a delay
+        [generator prepare];
+    };
+    if (NSThread.isMainThread) {
+        play(strength);
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          play(strength);
+        });
+    }
 }
 
 bool IsNativeUIVisible() {

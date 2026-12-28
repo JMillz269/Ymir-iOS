@@ -793,6 +793,12 @@ struct ControlsSettingsView: View {
                               format: percent)
                 SettingSlider(title: "Opacity", value: store.float("touch.opacity", default: 0.9), range: 0.1...1,
                               format: percent)
+                GlassPicker("Haptic Feedback", selection: store.int("touch.haptics", default: 2)) {
+                    Text("Off").tag(0)
+                    Text("Light").tag(1)
+                    Text("Medium").tag(2)
+                    Text("Strong").tag(3)
+                }
             } footer: {
                 WrappedText("MFi, Xbox, PlayStation and other Bluetooth controllers work automatically, using the default bindings. On-screen controls hide while a controller is connected. Press Select on a controller to open the menu.")
             }

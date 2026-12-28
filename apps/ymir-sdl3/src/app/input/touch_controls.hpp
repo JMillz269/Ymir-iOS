@@ -10,6 +10,7 @@
 #include <array>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <unordered_map>
 
@@ -50,6 +51,15 @@ public:
     float GetSelectedScale() const;
     void SetSelectedScale(float scale);
 
+    /// @brief Whether the A/B/C/X/Y/Z buttons are selected. They are moved and resized together.
+    bool IsButtonGroupSelected() const {
+        return m_selected == ElButtons;
+    }
+
+    /// @brief Distance between the A/B/C/X/Y/Z buttons, from center to center, relative to the default (1.0).
+    float GetButtonSpacing() const;
+    void SetButtonSpacing(float spacing);
+
     /// @brief Size multiplier applied to all controls.
     float GetGlobalScale() const {
         return m_globalScale;
@@ -61,6 +71,19 @@ public:
         return m_opacity;
     }
     void SetOpacity(float opacity);
+
+    /// @brief How strong the haptic feedback of the controls is.
+    enum class Haptics { Off, Light, Medium, Strong };
+    Haptics GetHaptics() const {
+        return m_haptics;
+    }
+    void SetHaptics(Haptics haptics);
+
+    /// @brief Sets the function that plays haptic feedback, with an intensity from 0 to 1. Called on the thread that
+    /// handles the touches.
+    void SetHapticPlayer(std::function<void(float intensity)> player) {
+        m_playHaptic = std::move(player);
+    }
 
     /// @brief Whether moved controls snap to a grid.
     bool GetSnapToGrid() const {
@@ -140,15 +163,10 @@ private:
         _Count,
     };
 
-    // Movable parts of the overlay: the D-pad as a whole, and every other button
+    // Movable parts of the overlay: the D-pad and the A/B/C/X/Y/Z buttons as a whole, and every other button
     enum Element {
         ElDPad,
-        ElA,
-        ElB,
-        ElC,
-        ElX,
-        ElY,
-        ElZ,
+        ElButtons,
         ElL,
         ElR,
         ElStart,
@@ -165,6 +183,15 @@ private:
 
     using Placements = std::array<Placement, ElCount>;
 
+    // The buttons of the group: A, B, C, X, Y, Z
+    static constexpr int kNumButtons = Z - A + 1;
+    using ButtonPlacements = std::array<Placement, kNumButtons>;
+
+    // The distance between the buttons of the group relative to their radius, unless changed
+    static constexpr float kDefaultSpacing = 2.25f;
+    static constexpr float kMinSpacing = 2.05f;
+    static constexpr float kMaxSpacing = 4.5f;
+
     // The game screen is selected and edited like an element, with this index
     static constexpr int kScreenElement = ElCount;
 
@@ -178,11 +205,27 @@ private:
     struct Layout {
         ImVec2 dpadCenter;
         float dpadRadius;
+        ImVec2 buttonsCenter; // of the group of buttons
         std::array<ImVec2, _Count> centers;
         std::array<ImVec2, _Count> halfSizes; // for pill-shaped buttons; x==y means circle
     };
 
     void ComputeLayout(SDL_Window *window, ImVec2 displaySize);
+
+    // The position of a button of the group (A to Z) relative to the center of the group
+    static ImVec2 ButtonOffset(int control, float pitch);
+
+    // Places the group where the buttons were when each of them had a place of its own
+    void GroupButtons(const ButtonPlacements &buttons, float baseRadius);
+
+    // The area the buttons of the group take, as left, top, right, bottom
+    ImVec4 ButtonGroupRect() const;
+
+    // The single control an element stands for (not for the D-pad and the buttons)
+    static int ElementControl(int element) {
+        return L + element - ElL;
+    }
+
     int HitTestElement(ImVec2 pos) const;
     void ProcessEditingFingerEvent(const SDL_Event &evt, ImVec2 pos);
     void Load();
@@ -190,6 +233,9 @@ private:
     void MarkDirty();
     ImVec2 ElementCenter(int element) const;
     void ApplyState(const std::array<bool, _Count> &state);
+
+    // Plays haptic feedback of the strength the player picked, times this
+    void PlayHaptic(float strength) const;
 
     // Works out which controls the fingers press and hands the change to the emulator
     void RefreshState();
@@ -216,7 +262,13 @@ private:
     float m_opacity = 0.9f;
     std::array<Placements, 2> m_placements{}; // [0]=portrait, [1]=landscape
     std::array<bool, 2> m_placementsReady{};
-    std::array<uint32, 2> m_loadedElements{};
+    std::array<float, 2> m_buttonSpacing{kDefaultSpacing, kDefaultSpacing};
+    // Where each button is. Layouts saved before the buttons were grouped only have this (m_groupPending) and get their
+    // group when they are first used; it's still saved, so that older versions can read the layout.
+    std::array<ButtonPlacements, 2> m_buttonPlacements{};
+    std::array<bool, 2> m_groupPending{};
+    Haptics m_haptics = Haptics::Medium;
+    std::function<void(float)> m_playHaptic;
     int m_orientation = 0;
     int m_selected = -1;
     SDL_FingerID m_dragFinger = 0;

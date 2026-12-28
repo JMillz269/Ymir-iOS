@@ -1781,6 +1781,7 @@ void App::RunEmulator() {
         }
         return {};
     };
+    touchControls.SetHapticPlayer(util::ios::PlayTapHaptic);
     touchControls.SetStoragePath(m_context.profile.GetPath(ProfilePath::PersistentState) / "touch_layout.cfg");
     app::ios::InstallSettingsAccessors(iosHost, m_context, settings, {.touchControls = &touchControls});
     iosHost.quitGame = [this] {

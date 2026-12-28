@@ -5,6 +5,7 @@ import SwiftUI
 struct TouchEditorBar: View {
     @ObservedObject private var store = SettingStore.shared
     @State private var selected = -1
+    @State private var buttonsSelected = false
 
     private let timer = Timer.publish(every: 0.12, on: .main, in: .common).autoconnect()
 
@@ -44,6 +45,11 @@ struct TouchEditorBar: View {
             .disabled(selected < 0)
             .opacity(selected < 0 ? 0.5 : 1)
 
+            if buttonsSelected {
+                // A, B, C, X, Y and Z are moved and resized together; this is how far apart they are
+                sizeRow(title: "Button spacing", value: store.float("touch.buttonSpacing", default: 1), range: 0.92...2)
+            }
+
             sizeRow(title: "All sizes", value: store.float("touch.globalScale", default: 1), range: 0.5...1.6)
             sizeRow(title: "Opacity", value: store.float("touch.opacity", default: 0.9), range: 0.1...1)
         }
@@ -54,6 +60,7 @@ struct TouchEditorBar: View {
             let current = YmirHost.intValue(key: "touch.selected", default: -1)
             if current != selected {
                 selected = current
+                buttonsSelected = YmirHost.boolValue(key: "touch.buttonsSelected", default: false)
                 store.objectWillChange.send()
             }
         }

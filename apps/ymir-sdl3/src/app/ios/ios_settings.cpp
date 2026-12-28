@@ -361,6 +361,13 @@ void InstallSettingsAccessors(HostInterface &host, SharedContext &context, Setti
         addBool("touch.hasSelection", [touch] { return touch->SelectedElement() >= 0; }, [](bool) {});
         addFloat("touch.selectedScale", [touch] { return touch->GetSelectedScale(); },
                  [touch](float v) { touch->SetSelectedScale(v); });
+        addBool("touch.buttonsSelected", [touch] { return touch->IsButtonGroupSelected(); }, [](bool) {});
+        addFloat("touch.buttonSpacing", [touch] { return touch->GetButtonSpacing(); },
+                 [touch](float v) { touch->SetButtonSpacing(v); });
+        addInt("touch.haptics", [touch] { return static_cast<int>(touch->GetHaptics()); }, [touch](int v) {
+            using Haptics = input::TouchControls::Haptics;
+            touch->SetHaptics(static_cast<Haptics>(std::clamp(v, 0, static_cast<int>(Haptics::Strong))));
+        });
         addFloat("touch.globalScale", [touch] { return touch->GetGlobalScale(); },
                  [touch](float v) { touch->SetGlobalScale(v); });
         addFloat("touch.opacity", [touch] { return touch->GetOpacity(); }, [touch](float v) { touch->SetOpacity(v); });

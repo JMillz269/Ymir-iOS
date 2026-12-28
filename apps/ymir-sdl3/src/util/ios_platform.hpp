@@ -69,6 +69,11 @@ private:
     void *m_pool;
 };
 
+/// @brief Plays a short tap on the Taptic Engine, for the on-screen controls. Does nothing on devices without one and
+/// while System Haptics is off in the device's settings.
+/// @param[in] intensity how strong the tap is, from 0 to 1
+void PlayTapHaptic(float intensity);
+
 /// @brief Whether any native UI is currently covering the emulator view.
 bool IsNativeUIVisible();
 
